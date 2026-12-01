@@ -4,8 +4,8 @@ Local meeting transcription and summary for macOS. Microphone and system audio a
 independent tracks, transcribed on-device, diarized, and summarized by a local LLM. No audio,
 transcript, or summary leaves the machine.
 
-Status: Phase 0 (bootstrap: Swift package, CLI, doctor, empty SwiftUI app). The full phased plan
-lives in [`todo.md`](todo.md).
+Status: Phase 1 (two-track capture implemented; offline transcription follows in Phase 2). The full
+phased plan lives in [`todo.md`](todo.md).
 
 ## Quick start
 

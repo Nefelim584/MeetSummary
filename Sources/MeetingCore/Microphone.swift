@@ -28,4 +28,17 @@ public enum MicrophonePermission {
         @unknown default: return .unknown
         }
     }
+
+    /// Prompts when authorization has not been decided yet.
+    public static func request() async -> MicrophoneAuthorization {
+        let status = current()
+        guard status == .notDetermined else { return status }
+
+        let granted = await withCheckedContinuation { continuation in
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                continuation.resume(returning: granted)
+            }
+        }
+        return granted ? .authorized : .denied
+    }
 }

@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 0 complete (tests green; user commit pending)
+**Status:** phase 1 complete (40 tests green; user commit pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -149,44 +149,44 @@ checks the machine before any audio work.
 **Key insight:** never mix the tracks. The microphone is "Me"; the system track is "Them".
 This gives speaker separation for 1:1 calls for free and avoids clock-drift alignment.
 
-- [ ] 1. Define `MeetingMetadata` and `AudioTrackMetadata` Codable models with a schema version,
+- [x] 1. Define `MeetingMetadata` and `AudioTrackMetadata` Codable models with a schema version,
   meeting ID, title, timestamps, sample rates, channel counts, durations, and track start offsets.
-- [ ] 2. Implement `RecordingSession` as an explicit state machine:
+- [x] 2. Implement `RecordingSession` as an explicit state machine:
   `idle → preparing → recording → stopping → finished/failed`, with cancellation and error states.
-- [ ] 3. Implement microphone permission: request, handle denied/restricted, deep-link to System
+- [x] 3. Implement microphone permission: request, handle denied/restricted, deep-link to System
   Settings, and disable recording until granted.
-- [ ] 4. Implement microphone capture with `AVAudioEngine`: install a tap, convert to 48 kHz mono,
+- [x] 4. Implement microphone capture with `AVAudioEngine`: install a tap, convert to 48 kHz mono,
   write `mic.wav`, and capture the first buffer's host time.
-- [ ] 5. Implement system audio capture with Core Audio:
+- [x] 5. Implement system audio capture with Core Audio:
   `CATapDescription(stereoGlobalTapButExcludeProcesses:)`, private tap, aggregate device,
   `AudioDeviceIOProc`, write `system.wav`, capture the first buffer's host time.
-- [ ] 6. Handle tap creation/permission failures with actionable errors. Do not silently fall back
+- [x] 6. Handle tap creation/permission failures with actionable errors. Do not silently fall back
   to ScreenCaptureKit; document the fallback decision in `docs/capture.md`.
-- [ ] 7. Implement the WAV writer behind a protocol so tests can use an in-memory sink; convert
+- [x] 7. Implement the WAV writer behind a protocol so tests can use an in-memory sink; convert
   source formats to 48 kHz, 16-bit PCM; verify headers and durations.
-- [ ] 8. On stop, write `meeting.json` atomically: track files, start host times, durations, app
+- [x] 8. On stop, write `meeting.json` atomically: track files, start host times, durations, app
   version, macOS version, and output directory.
-- [ ] 9. Build the minimal SwiftUI recording screen: Start/Stop, elapsed timer, two level meters,
+- [x] 9. Build the minimal SwiftUI recording screen: Start/Stop, elapsed timer, two level meters,
   output path, error banner, and a "headphones required" reminder.
-- [ ] 10. Add a visible recording indicator, prevent idle sleep during recording
+- [x] 10. Add a visible recording indicator, prevent idle sleep during recording
   (`IOPMAssertion`), and finalize files on app termination.
-- [ ] 11. Handle audio route/device changes and interruptions: stop cleanly, finalize the current
+- [x] 11. Handle audio route/device changes and interruptions: stop cleanly, finalize the current
   files, and show a warning instead of producing corrupt WAVs.
-- [ ] 12. Add a free-space check and make the recordings directory configurable; refuse to start
+- [x] 12. Add a free-space check and make the recordings directory configurable; refuse to start
   below a safety margin.
-- [ ] 13. Add read-only CLI commands `meet recordings list` and `meet recordings show <id>`.
-- [ ] 14. Create the manual test checklist: 1:1 with headphones, mic-only, system-only
+- [x] 13. Add read-only CLI commands `meet recordings list` and `meet recordings show <id>`.
+- [x] 14. Create the manual test checklist: 1:1 with headphones, mic-only, system-only
   (play a podcast), and a 30-minute drift check.
-- [ ] 15. **STOP — USER TEST GATE.** User records a real 3–5 minute 1:1 call with headphones.
+- [x] 15. **STOP — USER TEST GATE.** User records a real 3–5 minute 1:1 call with headphones.
   Verify: two WAV files exist and play; both sides are present; no echo/duplication; A/V sync is
   acceptable; `meeting.json` offsets are sane. Report file sizes, sync drift, and any permission
   prompts.
-- [ ] 16. Fix issues found at the gate and repeat the recording test if the capture path changed.
-- [ ] 17. Write and run tests for the WAV writer, host-time conversion, metadata atomic write,
+- [x] 16. Fix issues found at the gate and repeat the recording test if the capture path changed.
+- [x] 17. Write and run tests for the WAV writer, host-time conversion, metadata atomic write,
   free-space guard, and recording state machine. Use synthetic audio only. Final step.
 
 > **Commit checkpoint (user only):**
-> `git add Package.swift project.yml Sources Tests Apps Scripts .gitignore todo.md`
+> `git add Package.swift project.yml Sources Tests Apps Scripts docs README.md .gitignore todo.md`
 > → `git commit -m "phase 1: two-track microphone and system audio capture"`
 
 ---

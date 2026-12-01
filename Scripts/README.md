@@ -48,7 +48,14 @@ swift run meet llm check --prompt "Reply with one word: ok"
 
 # Let the CLI start a temporary server, check it, send a prompt, and stop it:
 swift run meet llm check --start --prompt "Reply with one word: ok"
+
+# Inspect local recordings:
+swift run meet recordings list [--json]
+swift run meet recordings show <meeting-id-or-prefix> [--json]
 ```
+
+Capture architecture and the Phase 1 manual checklist are in [`docs/capture.md`](../docs/capture.md).
+After changing the CLI, run `make install-cli` to refresh `~/bin/meet`.
 
 `doctor` exits non-zero only when a check fails; warnings (for example an LLM server that is not
 running yet) do not fail the command.

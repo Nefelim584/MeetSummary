@@ -24,7 +24,13 @@ let package = Package(
     targets: [
         .target(
             name: "MeetingCore",
-            dependencies: []
+            dependencies: [],
+            linkerSettings: [
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("IOKit"),
+            ]
         ),
         .executableTarget(
             name: "meet",

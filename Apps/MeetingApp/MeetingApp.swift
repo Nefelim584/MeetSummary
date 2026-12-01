@@ -3,6 +3,8 @@ import SwiftUI
 
 @main
 struct MeetingApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     init() {
         let config = AppConfig.live()
         Logging.bootstrap(paths: config.paths)
@@ -11,8 +13,8 @@ struct MeetingApp: App {
 
     var body: some Scene {
         WindowGroup {
-            DoctorView()
+            ContentView()
         }
-        .defaultSize(width: 760, height: 620)
+        .defaultSize(width: 780, height: 640)
     }
 }
