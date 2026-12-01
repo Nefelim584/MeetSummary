@@ -24,12 +24,17 @@ let package = Package(
     targets: [
         .target(
             name: "MeetingCore",
-            dependencies: [],
+            dependencies: [
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
             linkerSettings: [
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("Accelerate"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreML"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("NaturalLanguage"),
             ]
         ),
         .executableTarget(

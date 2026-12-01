@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 1 complete (40 tests green; user commit pending)
+**Status:** phase 2 complete (52 tests green; user commit pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -196,39 +196,39 @@ This gives speaker separation for 1:1 calls for free and avoids clock-drift alig
 **Goal:** turn each track into a timestamped transcript with words, without diarization yet.
 **Deliverable:** `meet transcribe <meeting>` writes `transcript.json`.
 
-- [ ] 1. Define the transcript schema: `Transcript`, `TrackTranscript`, `Segment`, `Word`,
+- [x] 1. Define the transcript schema: `Transcript`, `TrackTranscript`, `Segment`, `Word`,
   `ASRMetadata`; Codable, versioned, stable IDs.
-- [ ] 2. Add an `ASREngine` protocol and the `ParakeetUltraEngine` implementation backed by
+- [x] 2. Add an `ASREngine` protocol and the `ParakeetUltraEngine` implementation backed by
   FluidAudio; no UI dependencies in the engine.
-- [ ] 3. Implement model download/load/cache with progress, pinned model version, and an integrity
+- [x] 3. Implement model download/load/cache with progress, pinned model version, and an integrity
   check; store models outside the repo.
-- [ ] 4. Implement 48 kHz → 16 kHz mono conversion and VAD-based chunking (Silero) with overlap;
+- [x] 4. Implement 48 kHz → 16 kHz mono conversion and VAD-based chunking (Silero) with overlap;
   keep a maximum chunk duration of 15–20 seconds.
-- [ ] 5. Transcribe each track separately; preserve word timestamps; map them onto the meeting
+- [x] 5. Transcribe each track separately; preserve word timestamps; map them onto the meeting
   timeline using the track start offset.
-- [ ] 6. Normalize segments: merge short adjacent segments, drop empty/silence-only chunks, and
+- [x] 6. Normalize segments: merge short adjacent segments, drop empty/silence-only chunks, and
   guard against Whisper-style hallucinated text on noise.
-- [ ] 7. Store language metadata and per-segment warnings (low confidence, no speech, clipped
+- [x] 7. Store language metadata and per-segment warnings (low confidence, no speech, clipped
   audio); do not silently discard them.
-- [ ] 8. Add a cache keyed by audio content hash + model version + engine config; skip unchanged
+- [x] 8. Add a cache keyed by audio content hash + model version + engine config; skip unchanged
   tracks unless `--force`.
-- [ ] 9. Add `meet transcribe` with `--track mic|system|all`, `--force`, `--json`, and progress.
-- [ ] 10. Write `transcript.json` atomically and validate the schema after writing.
-- [ ] 11. Record metrics: model load time, audio duration, wall time, real-time factor, and peak
+- [x] 9. Add `meet transcribe` with `--track mic|system|all`, `--force`, `--json`, and progress.
+- [x] 10. Write `transcript.json` atomically and validate the schema after writing.
+- [x] 11. Record metrics: model load time, audio duration, wall time, real-time factor, and peak
   memory if available; write them to logs/metadata.
-- [ ] 12. Handle errors: missing/corrupt audio, model download failure, disk full, unsupported
+- [x] 12. Handle errors: missing/corrupt audio, model download failure, disk full, unsupported
   format; print actionable messages.
-- [ ] 13. Add `meet transcript <id> --format txt` for a quick human-readable read.
-- [ ] 14. **STOP — USER TEST GATE.** User runs `meet transcribe <meeting-id>` on the Phase 1
+- [x] 13. Add `meet transcript <id> --format txt` for a quick human-readable read.
+- [x] 14. **STOP — USER TEST GATE.** User runs `meet transcribe <meeting-id>` on the Phase 1
   recording. Report: readable text, missing words, proper-name errors, timestamp accuracy, wall
   time, and memory pressure. Test both Russian and English if the user has both.
-- [ ] 15. Fix quality issues and tune chunking/VAD; if the 0.6B model is clearly insufficient,
+- [x] 15. Fix quality issues and tune chunking/VAD; if the 0.6B model is clearly insufficient,
   evaluate the Nemotron 3.5 ASR 0.6B fallback before changing the protocol.
-- [ ] 16. Write and run tests: resampling, VAD chunking, timestamp mapping, schema round-trip,
+- [x] 16. Write and run tests: resampling, VAD chunking, timestamp mapping, schema round-trip,
   cache invalidation, mocked ASR engine, and an opt-in `say`-generated integration test. Final step.
 
 > **Commit checkpoint (user only):**
-> `git add Package.swift Sources Tests Apps Scripts todo.md`
+> `git add Package.swift Package.resolved Sources Tests Apps Scripts docs README.md .gitignore todo.md`
 > → `git commit -m "phase 2: 0.6b ASR pipeline and transcript schema"`
 
 ---

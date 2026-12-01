@@ -3,9 +3,18 @@ import MeetingCore
 
 enum CLIOutput {
     static func printJSON<T: Encodable>(_ value: T) throws {
-        let data = try CLIJSON.encode(value)
+        printData(try CLIJSON.encode(value))
+    }
+
+    static func printData(_ data: Data) {
         FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write(Data("\n".utf8))
+        if data.last != 0x0A {
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        }
+    }
+
+    static func printProgress(_ message: String) {
+        FileHandle.standardError.write(Data(("[meet] " + message + "\n").utf8))
     }
 
     static func printError(_ message: String) {

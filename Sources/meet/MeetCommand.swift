@@ -13,6 +13,8 @@ struct Meet: AsyncParsableCommand {
             DoctorCommand.self,
             LLMCommand.self,
             RecordingsCommand.self,
+            TranscribeCommand.self,
+            TranscriptCommand.self,
         ]
     )
 }

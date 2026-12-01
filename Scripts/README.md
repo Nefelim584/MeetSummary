@@ -52,10 +52,22 @@ swift run meet llm check --start --prompt "Reply with one word: ok"
 # Inspect local recordings:
 swift run meet recordings list [--json]
 swift run meet recordings show <meeting-id-or-prefix> [--json]
+
+# Transcribe with the local Parakeet v3 model:
+swift run meet transcribe <meeting-id-or-prefix> [--track mic|system|all] [--force] [--json]
+swift run meet transcript <meeting-id-or-prefix> [--format txt|json]
 ```
 
-Capture architecture and the Phase 1 manual checklist are in [`docs/capture.md`](../docs/capture.md).
+Transcription models live under `~/Library/Application Support/MeetSummary/Models`; track caches
+live under `~/Library/Application Support/MeetSummary/TranscriptionCache`. Parse/word/cache details
+are in [`docs/transcription.md`](../docs/transcription.md).
 After changing the CLI, run `make install-cli` to refresh `~/bin/meet`.
+
+The real-model `say` integration test is opt-in:
+
+```bash
+MEETSUM_RUN_SAY_INTEGRATION=1 swift test
+```
 
 `doctor` exits non-zero only when a check fails; warnings (for example an LLM server that is not
 running yet) do not fail the command.
