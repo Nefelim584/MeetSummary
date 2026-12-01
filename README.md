@@ -4,8 +4,8 @@ Local meeting transcription and summary for macOS. Microphone and system audio a
 independent tracks, transcribed on-device, diarized, and summarized by a local LLM. No audio,
 transcript, or summary leaves the machine.
 
-Status: Phase 4 implemented (local meeting library and Obsidian Markdown export; user gate pending).
-The full phased plan lives in [`todo.md`](todo.md).
+Status: Phase 4 complete (local meeting library and Obsidian Markdown export; 81 tests green; user
+commit pending). The full phased plan lives in [`todo.md`](todo.md).
 
 ## Quick start
 

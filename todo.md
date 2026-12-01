@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 4 implemented (local meeting library and Obsidian export; user gate pending)
+**Status:** phase 4 complete (local meeting library and Obsidian export; tests green)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -301,11 +301,11 @@ transcript.
 - [x] 11. Add the privacy option "delete audio after export" (off by default) and a storage-usage
   report.
 - [x] 12. Extend `meet doctor` with vault/store permission checks.
-- [ ] 13. **STOP — USER TEST GATE.** User exports a real meeting to Obsidian, opens it, checks
+- [x] 13. **STOP — USER TEST GATE.** User exports a real meeting to Obsidian, opens it, checks
   frontmatter/formatting/timestamps, renames a speaker, and re-exports. Report formatting issues
   and anything that breaks Obsidian rendering.
-- [ ] 14. Fix formatting/path issues found at the gate; re-export and confirm.
-- [ ] 15. Write and run tests: migrations/CRUD, Markdown golden files, filename sanitization,
+- [x] 14. Fix formatting/path issues found at the gate; re-export and confirm.
+- [x] 15. Write and run tests: migrations/CRUD, Markdown golden files, filename sanitization,
   atomic writes, rename propagation, delete safety, and vault export. Final step.
 
 > **Commit checkpoint (user only):**
