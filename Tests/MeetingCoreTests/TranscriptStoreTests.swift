@@ -75,7 +75,10 @@ struct TranscriptStoreTests {
             text: "hello",
             startTime: 1,
             endTime: 1.5,
-            confidence: 0.9
+            confidence: 0.9,
+            speaker: "me",
+            speakerConfidence: 1,
+            overlapRatio: 0
         )
         let segment = TranscriptSegment(
             id: "mic-0",
@@ -84,7 +87,10 @@ struct TranscriptStoreTests {
             text: "hello",
             confidence: 0.9,
             words: [word],
-            warnings: []
+            warnings: [],
+            speaker: "me",
+            speakerConfidence: 1,
+            overlapRatio: 0
         )
         let track = TrackTranscript(
             kind: .mic,
@@ -118,7 +124,15 @@ struct TranscriptStoreTests {
                 peakMemoryBytes: 1_000,
                 cacheHits: 0,
                 cacheMisses: 1
-            )
+            ),
+            speakerStats: [
+                SpeakerStats(
+                    speakerID: "me",
+                    talkTimeSeconds: 0.5,
+                    turns: 1,
+                    wordCount: 1
+                ),
+            ]
         )
     }
 

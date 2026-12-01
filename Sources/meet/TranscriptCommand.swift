@@ -43,16 +43,16 @@ struct TranscriptCommand: ParsableCommand {
                 return
             }
 
-            let segments = transcript.tracks
-                .flatMap { track in track.segments.map { (track.kind, $0) } }
-                .sorted { $0.1.startTime < $1.1.startTime }
+            let segments = transcript.chronologicalSegments
 
             guard !segments.isEmpty else {
                 print("No speech transcribed.")
                 return
             }
 
-            for (kind, segment) in segments {
+            for entry in segments {
+                let kind = entry.track
+                let segment = entry.segment
                 let fallback = kind == .mic ? "me" : "them"
                 let speakerID = segment.speaker ?? fallback
                 let label = speakerNames[speakerID]

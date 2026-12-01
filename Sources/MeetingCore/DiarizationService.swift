@@ -269,8 +269,12 @@ public actor DiarizationService {
         }
 
         let output = try await engine.diarize(samples: samples)
-        let (turns, speakers) = SpeakerIDMapper.canonicalize(
+        let normalized = DiarizationTurnNormalizer.normalize(
             output.turns,
+            duration: track.durationSeconds
+        )
+        let (turns, speakers) = SpeakerIDMapper.canonicalize(
+            normalized,
             prefix: prefix,
             track: track.kind,
             startOffset: track.startOffsetSeconds

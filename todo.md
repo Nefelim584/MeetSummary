@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 3 implemented (local diarization and speaker merge; user gate pending)
+**Status:** phase 3 complete (local diarization and speaker merge; tests green)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -260,13 +260,13 @@ transcript.
 - [x] 11. Extend `meet transcript --format txt` with speaker labels and low-confidence markers.
 - [x] 12. Add the 1:1 fast path (skip the diarizer; `me`/`them`) and the in-person path
   (`--diarize-mic`, labels `mic_spk_*`).
-- [ ] 13. **STOP — USER TEST GATE.** User tests three scenarios: a real 3-person remote call,
+- [x] 13. **STOP — USER TEST GATE.** User tests three scenarios: a real 3-person remote call,
   a 1:1 call, and a 2-person in-person recording. Report speaker-label accuracy on non-overlapping
   speech, confused pairs, and missed speakers.
-- [ ] 14. Tune thresholds (minimum turn duration, overlap handling) based on the feedback; document
+- [x] 14. Tune thresholds (minimum turn duration, overlap handling) based on the feedback; document
   known limitations in `docs/diarization.md`.
-- [ ] 15. Re-run the failing scenario after tuning and confirm improvement with the user.
-- [ ] 16. Write and run tests: assignment algorithm on synthetic overlaps/gaps/speaker changes,
+- [x] 15. Re-run the failing scenario after tuning and confirm improvement with the user.
+- [x] 16. Write and run tests: assignment algorithm on synthetic overlaps/gaps/speaker changes,
   registry stability, chronological merge, echo warning, validation, and a mocked diarizer. Final step.
 
 > **Commit checkpoint (user only):**

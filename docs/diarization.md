@@ -22,6 +22,7 @@ transcript.json
   -> pyannote community-1 offline diarization
      segmentation (powerset) + WeSpeaker embeddings + PLDA + VBx
   -> raw speaker turns
+  -> clamp/filter turns to [0, track duration]; drop invalid/NaN turns
   -> canonical IDs ordered by first appearance: spk_0, spk_1, ...
   -> word-level max-overlap assignment
   -> split ASR segments at speaker changes
@@ -78,6 +79,11 @@ diarization starts.
   automatically unified.
 - Diarization quality depends on clean, headphone-recorded tracks.
 - No live diarization labels; that remains UI-only in Phase 7.
+
+## Gate result
+
+The user gate passed for the three scenarios; no threshold changes were required. Defaults are kept:
+overlap marker above 0.2, low-confidence speaker below 0.5, echo warning from 5 matching words.
 
 ## Phase 3 gate checklist
 

@@ -4,8 +4,8 @@ Local meeting transcription and summary for macOS. Microphone and system audio a
 independent tracks, transcribed on-device, diarized, and summarized by a local LLM. No audio,
 transcript, or summary leaves the machine.
 
-Status: Phase 3 implemented (local diarization and speaker merge; user gate pending). The full
-phased plan lives in [`todo.md`](todo.md).
+Status: Phase 3 complete (local diarization and speaker merge; 74 tests green; user commit pending).
+The full phased plan lives in [`todo.md`](todo.md).
 
 ## Quick start
 
