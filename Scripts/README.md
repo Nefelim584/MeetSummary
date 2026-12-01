@@ -30,6 +30,7 @@ All commands are run from the repository root.
 | `make app` | `xcodegen generate` + `xcodebuild` Debug build |
 | `make doctor` | `swift run meet doctor` |
 | `make version` | `swift run meet version` |
+| `make install-cli` | Build release CLI and install as `~/bin/meet` |
 | `make clean` | Remove SwiftPM and Xcode build products |
 
 ## CLI

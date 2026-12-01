@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 0 implementation complete (app builds; user test gate pending)
+**Status:** phase 0 complete (tests green; user commit pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -129,10 +129,10 @@ checks the machine before any audio work.
   `Scripts/README.md`.
 - [x] 14. Add a minimal app "Doctor" screen showing check results and buttons to open the relevant
   Privacy settings.
-- [ ] 15. **STOP — USER TEST GATE.** User runs:
+- [x] 15. **STOP — USER TEST GATE.** User runs:
   `make doctor`; starts `llm -s -Q4u -p 8090 -c 16384` in a second terminal; sends one test prompt.
   Report: which checks fail, whether the server answers, and the observed tokens/second.
-- [ ] 16. Write and run tests for `Doctor`, config parsing, path resolution, and CLI JSON output.
+- [x] 16. Write and run tests for `Doctor`, config parsing, path resolution, and CLI JSON output.
   Mock the filesystem and LLM health endpoint. Final step of this phase.
 
 > **Commit checkpoint (user only):**

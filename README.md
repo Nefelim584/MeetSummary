@@ -13,6 +13,7 @@ lives in [`todo.md`](todo.md).
 make build          # swift build
 make doctor         # run prerequisite checks
 make app            # generate and build the SwiftUI app
+make install-cli    # optional: build release CLI and install as ~/bin/meet
 ```
 
 Xcode must be installed and selected:

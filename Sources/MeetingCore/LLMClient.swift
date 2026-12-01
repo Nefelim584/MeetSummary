@@ -57,11 +57,31 @@ public struct LLMChatResult: Sendable, Equatable {
     }
 }
 
+public struct LLMHTTPResponse: Sendable, Equatable {
+    public let data: Data
+    public let statusCode: Int
+
+    public init(data: Data, statusCode: Int) {
+        self.data = data
+        self.statusCode = statusCode
+    }
+}
+
+public typealias LLMTransport = @Sendable (URLRequest) async throws -> LLMHTTPResponse
+
 public struct LLMClient: Sendable {
     public let config: LLMConfig
+    private let transport: LLMTransport
 
-    public init(config: LLMConfig) {
+    public init(config: LLMConfig, transport: LLMTransport? = nil) {
         self.config = config
+        self.transport = transport ?? { request in
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return LLMHTTPResponse(
+                data: data,
+                statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0
+            )
+        }
     }
 
     public func health(timeout: TimeInterval = 2) async -> LLMHealth {
@@ -69,19 +89,22 @@ public struct LLMClient: Sendable {
         request.httpMethod = "GET"
         request.timeoutInterval = timeout
 
+        let response: LLMHTTPResponse
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                return .down(reason: "non-HTTP response")
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                return .down(reason: "HTTP \(http.statusCode)")
-            }
-            let models = try JSONDecoder().decode(ModelsResponse.self, from: data)
-            return .up(models: models.data.map(\.id))
+            response = try await transport(request)
         } catch {
             return .down(reason: error.localizedDescription)
         }
+        guard response.statusCode != 0 else {
+            return .down(reason: "non-HTTP response")
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            return .down(reason: "HTTP \(response.statusCode)")
+        }
+        guard let models = try? JSONDecoder().decode(ModelsResponse.self, from: response.data) else {
+            return .down(reason: "invalid /v1/models payload")
+        }
+        return .up(models: models.data.map(\.id))
     }
 
     public func chat(
@@ -108,25 +131,24 @@ public struct LLMClient: Sendable {
         }
 
         let start = Date()
-        let data: Data
-        let response: URLResponse
+        let response: LLMHTTPResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            response = try await transport(request)
         } catch {
             throw LLMClientError.transport(error.localizedDescription)
         }
         let elapsed = Date().timeIntervalSince(start)
 
-        guard let http = response as? HTTPURLResponse else {
+        guard response.statusCode != 0 else {
             throw LLMClientError.transport("non-HTTP response")
         }
-        guard (200..<300).contains(http.statusCode) else {
+        guard (200..<300).contains(response.statusCode) else {
             throw LLMClientError.httpStatus(
-                http.statusCode,
-                Self.truncated(String(decoding: data, as: UTF8.self))
+                response.statusCode,
+                Self.truncated(String(decoding: response.data, as: UTF8.self))
             )
         }
-        guard let decoded = try? JSONDecoder().decode(ChatResponse.self, from: data) else {
+        guard let decoded = try? JSONDecoder().decode(ChatResponse.self, from: response.data) else {
             throw LLMClientError.decoding("unexpected chat completion payload")
         }
         guard let text = decoded.choices.first?.message.content, !text.isEmpty else {

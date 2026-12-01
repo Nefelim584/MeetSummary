@@ -1,0 +1,156 @@
+import Foundation
+import MeetingCore
+import Testing
+
+@Suite("Paths and config")
+struct PathsAndConfigTests {
+    private var home: URL {
+        URL(fileURLWithPath: "/Users/tester", isDirectory: true)
+    }
+
+    @Test func defaultPathsLiveUnderHome() {
+        let paths = Paths.resolve(environment: [:], homeDirectory: home)
+        #expect(paths.appSupport == home.appendingPathComponent(
+            "Library/Application Support/MeetSummary",
+            isDirectory: true
+        ))
+        #expect(paths.recordings == paths.appSupport.appendingPathComponent("Recordings", isDirectory: true))
+        #expect(paths.models == paths.appSupport.appendingPathComponent("Models", isDirectory: true))
+        #expect(paths.logs == home.appendingPathComponent("Library/Logs/MeetSummary", isDirectory: true))
+        #expect(paths.vault == home.appendingPathComponent("Documents/Obsidian Vault", isDirectory: true))
+    }
+
+    @Test func appSupportOverrideMovesDependentDirectories() {
+        let base = URL(fileURLWithPath: "/tmp/meetsummary-test/app-support", isDirectory: true)
+        let paths = Paths.resolve(
+            environment: ["MEETSUM_APP_SUPPORT": base.path],
+            homeDirectory: home
+        )
+        #expect(paths.appSupport == base)
+        #expect(paths.recordings == base.appendingPathComponent("Recordings", isDirectory: true))
+        #expect(paths.models == base.appendingPathComponent("Models", isDirectory: true))
+        #expect(paths.logs == home.appendingPathComponent("Library/Logs/MeetSummary", isDirectory: true))
+        #expect(paths.vault == home.appendingPathComponent("Documents/Obsidian Vault", isDirectory: true))
+    }
+
+    @Test func individualOverridesWin() {
+        let recordings = URL(fileURLWithPath: "/tmp/meetsummary-test/recordings", isDirectory: true)
+        let models = URL(fileURLWithPath: "/tmp/meetsummary-test/models", isDirectory: true)
+        let logs = URL(fileURLWithPath: "/tmp/meetsummary-test/logs", isDirectory: true)
+        let vault = URL(fileURLWithPath: "/tmp/meetsummary-test/vault", isDirectory: true)
+
+        let paths = Paths.resolve(
+            environment: [
+                "MEETSUM_RECORDINGS_DIR": recordings.path,
+                "MEETSUM_MODELS_DIR": models.path,
+                "MEETSUM_LOGS_DIR": logs.path,
+                "MEETSUM_VAULT_DIR": vault.path,
+            ],
+            homeDirectory: home
+        )
+        #expect(paths.recordings == recordings)
+        #expect(paths.models == models)
+        #expect(paths.logs == logs)
+        #expect(paths.vault == vault)
+    }
+
+    @Test func blankOverridesAreIgnored() {
+        let paths = Paths.resolve(
+            environment: [
+                "MEETSUM_APP_SUPPORT": "   ",
+                "MEETSUM_RECORDINGS_DIR": "",
+                "MEETSUM_VAULT_DIR": "\n",
+            ],
+            homeDirectory: home
+        )
+        #expect(paths.appSupport == home.appendingPathComponent(
+            "Library/Application Support/MeetSummary",
+            isDirectory: true
+        ))
+        #expect(paths.recordings == paths.appSupport.appendingPathComponent("Recordings", isDirectory: true))
+        #expect(paths.vault == home.appendingPathComponent("Documents/Obsidian Vault", isDirectory: true))
+    }
+
+    @Test func llmConfigReadsOverrides() {
+        let config = LLMConfig.live(
+            environment: [
+                "MEETSUM_LLM_BIN": "/tmp/meetsummary-test/bin/llm",
+                "MEETSUM_LLM_PRESET": "Q4u",
+                "MEETSUM_LLM_HOST": "127.0.0.2",
+                "MEETSUM_LLM_PORT": "9123",
+                "MEETSUM_LLM_CONTEXT": "2048",
+                "MEETSUM_LLM_GPU_LAYERS": "10",
+                "MEETSUM_LLM_THREADS": "4",
+                "MEETSUM_LLM_MODEL": "/tmp/meetsummary-test/models/model.gguf",
+                "PATH": "/nonexistent",
+            ],
+            homeDirectory: home
+        )
+
+        #expect(config.executable == URL(fileURLWithPath: "/tmp/meetsummary-test/bin/llm"))
+        #expect(config.preset == "-Q4u")
+        #expect(config.host == "127.0.0.2")
+        #expect(config.port == 9123)
+        #expect(config.contextSize == 2048)
+        #expect(config.gpuLayers == 10)
+        #expect(config.threads == 4)
+        #expect(config.modelPath == URL(fileURLWithPath: "/tmp/meetsummary-test/models/model.gguf"))
+        #expect(config.serverArguments == [
+            "-s", "-Q4u", "-p", "9123", "-c", "2048", "-g", "10", "-t", "4",
+        ])
+        #expect(config.modelsURL.absoluteString == "http://127.0.0.2:9123/v1/models")
+        #expect(config.chatCompletionsURL.absoluteString == "http://127.0.0.2:9123/v1/chat/completions")
+        #expect(config.launchCommand == "/tmp/meetsummary-test/bin/llm -s -Q4u -p 9123 -c 2048 -g 10 -t 4")
+    }
+
+    @Test func llmConfigDefaultsAndInvalidNumbersFallBack() {
+        let config = LLMConfig.live(
+            environment: [
+                "PATH": "/nonexistent",
+                "MEETSUM_LLM_PORT": "nope",
+                "MEETSUM_LLM_CONTEXT": "-1",
+                "MEETSUM_LLM_GPU_LAYERS": "0",
+                "MEETSUM_LLM_THREADS": "x",
+            ],
+            homeDirectory: home
+        )
+
+        #expect(config.executable == home.appendingPathComponent("bin/llm"))
+        #expect(config.preset == "-Q4u")
+        #expect(config.host == "127.0.0.1")
+        #expect(config.port == 8090)
+        #expect(config.contextSize == 16384)
+        #expect(config.gpuLayers == 32)
+        #expect(config.threads == 8)
+        #expect(config.modelPath == home.appendingPathComponent(
+            "models/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q6_K.gguf"
+        ))
+    }
+
+    @Test func executableLocatorSearchesPath() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MeetSummaryLocator-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let tool = directory.appendingPathComponent("llm")
+        try Data().write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+
+        #expect(ExecutableLocator.locate("llm", environment: ["PATH": directory.path]) == tool)
+    }
+
+    @Test func appConfigCombinesPathsAndLLM() {
+        let appSupport = URL(fileURLWithPath: "/tmp/meetsummary-test/app", isDirectory: true)
+        let config = AppConfig.live(
+            environment: [
+                "MEETSUM_APP_SUPPORT": appSupport.path,
+                "MEETSUM_LLM_PORT": "9123",
+                "PATH": "/nonexistent",
+            ],
+            homeDirectory: home
+        )
+        #expect(config.paths.appSupport == appSupport)
+        #expect(config.llm.port == 9123)
+    }
+}

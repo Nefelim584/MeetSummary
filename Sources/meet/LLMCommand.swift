@@ -144,15 +144,3 @@ struct LLMCheckCommand: AsyncParsableCommand {
         }
     }
 }
-
-private struct LLMCheckReport: Codable {
-    let url: String
-    let running: Bool
-    let models: [String]
-    let startedByCLI: Bool
-    let response: String?
-    let elapsedSeconds: Double?
-    let completionTokens: Int?
-    let tokensPerSecond: Double?
-    let error: String?
-}
