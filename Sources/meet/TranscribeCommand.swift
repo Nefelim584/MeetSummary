@@ -90,6 +90,12 @@ struct TranscribeCommand: AsyncParsableCommand {
                 transcript = diarization?.transcript ?? transcript
             }
 
+            do {
+                try refreshLibraryAndNotes(meeting: meeting, paths: config.paths)
+            } catch {
+                CLIOutput.printError("warning: could not refresh library notes: \(error.localizedDescription)")
+            }
+
             if json {
                 CLIOutput.printData(try TranscriptStore.encode(transcript))
                 return

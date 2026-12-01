@@ -1,5 +1,5 @@
 {
-  "originHash" : "44b13d19de0626830940257f4b903aac32df86621d89e3d737ee0885413b4982",
+  "originHash" : "a21b9a056daf827023d37eff7da1d6bde24dc726f6e3a7312eb190a54cc3741c",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "915a392a3b214205fcf4860cc3608bde35891d03",
         "version" : "0.9.1"
+      }
+    },
+    {
+      "identity" : "grdb.swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/groue/GRDB.swift.git",
+      "state" : {
+        "revision" : "ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d",
+        "version" : "7.12.1"
       }
     },
     {

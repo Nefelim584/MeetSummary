@@ -53,6 +53,13 @@ swift run meet llm check --start --prompt "Reply with one word: ok"
 swift run meet recordings list [--json]
 swift run meet recordings show <meeting-id-or-prefix> [--json]
 
+# Meeting library and Obsidian export:
+swift run meet list [--json] [--limit N]
+swift run meet show <meeting-id-or-prefix> [--json]
+swift run meet export <meeting-id-or-prefix> [--output PATH] [--delete-audio] [--no-reveal] [--json]
+swift run meet delete <meeting-id-or-prefix> --yes [--keep-files] [--delete-export]
+swift run meet storage [--json]
+
 # Transcribe with the local Parakeet v3 model:
 swift run meet transcribe <meeting-id-or-prefix> [--track mic|system|all] [--force] [--json]
 swift run meet transcribe <meeting-id-or-prefix> --diarize
@@ -65,7 +72,8 @@ swift run meet rename-speaker <meeting-id-or-prefix> spk_0 "Alice"
 ```
 
 Diarization modes, speaker IDs, overlap handling, and the Phase 3 gate checklist are in
-[`docs/diarization.md`](../docs/diarization.md).
+[`docs/diarization.md`](../docs/diarization.md). Library schema, Markdown format, collision
+handling, and the Phase 4 gate checklist are in [`docs/library.md`](../docs/library.md).
 
 Transcription models live under `~/Library/Application Support/MeetSummary/Models`; track caches
 live under `~/Library/Application Support/MeetSummary/TranscriptionCache`. Parse/word/cache details

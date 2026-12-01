@@ -180,6 +180,7 @@ public struct Doctor: Sendable {
             title: "Logs directory",
             url: context.paths.logs
         ))
+        checks.append(checkStore())
         checks.append(checkVault())
 
         return DoctorReport(
@@ -548,6 +549,25 @@ public struct Doctor: Sendable {
             title: title,
             status: .pass,
             detail: "writable at \(url.path)"
+        )
+    }
+
+    private func checkStore() -> DoctorCheck {
+        let appSupport = context.paths.appSupport
+        if let error = probeWritableDirectory(appSupport) {
+            return DoctorCheck(
+                id: "library.store",
+                title: "Meeting library",
+                status: .fail,
+                detail: "\(appSupport.path) is not writable: \(error)",
+                remediation: "Fix permissions or set MEETSUM_APP_SUPPORT."
+            )
+        }
+        return DoctorCheck(
+            id: "library.store",
+            title: "Meeting library",
+            status: .pass,
+            detail: "writable; database at \(context.paths.libraryDatabase.path)"
         )
     }
 

@@ -44,6 +44,11 @@ struct DiarizeCommand: AsyncParsableCommand {
                 options: options,
                 progress: progress
             )
+            do {
+                try refreshLibraryAndNotes(meeting: meeting, paths: config.paths)
+            } catch {
+                CLIOutput.printError("warning: could not refresh library notes: \(error.localizedDescription)")
+            }
 
             if json {
                 CLIOutput.printData(try TranscriptStore.encode(outcome.transcript))

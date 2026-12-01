@@ -19,9 +19,12 @@ struct RenameSpeakerCommand: ParsableCommand {
 
     func run() throws {
         let config = AppConfig.live()
+        Logging.bootstrap(paths: config.paths)
         do {
-            let meeting = try MeetingMetadataStore.find(
-                prefix: meetingID,
+            let library = try openMeetingLibrary(config: config)
+            let record = try library.find(prefix: meetingID)
+            let meeting = try MeetingMetadataStore.load(
+                id: record.id,
                 in: config.paths.recordings
             )
             let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
@@ -31,6 +34,11 @@ struct RenameSpeakerCommand: ParsableCommand {
                 in: directory
             )
             let name = registry.speaker(speakerID)?.displayName ?? displayName
+            try library.refresh(meeting: meeting)
+            try MeetingExportService.refreshExisting(
+                meeting: meeting,
+                library: library
+            )
             print("Renamed \(speakerID) to \(name)")
         } catch {
             CLIOutput.printError(error.localizedDescription)

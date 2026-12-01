@@ -50,13 +50,13 @@ struct DoctorTests {
         )
 
         let report = await Doctor(context: context).run()
-        #expect(report.summary.passed == 12)
+        #expect(report.summary.passed == 13)
         #expect(report.summary.warnings == 0)
         #expect(report.summary.failed == 0)
         #expect(report.summary.skipped == 0)
         #expect(report.healthy)
         #expect(report.checks.allSatisfy { $0.status == .pass })
-        #expect(report.humanReadable().contains("Summary: 12 passed"))
+        #expect(report.humanReadable().contains("Summary: 13 passed"))
         #expect(report.humanReadable().contains("Result: OK"))
     }
 

@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 3 complete (local diarization and speaker merge; tests green)
+**Status:** phase 4 implemented (local meeting library and Obsidian export; user gate pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -280,27 +280,27 @@ transcript.
 **Goal:** keep a local meeting library and export Obsidian-friendly Markdown.
 **Deliverable:** `meet list`, `meet show`, `meet export`, and a real `.md` file in the vault.
 
-- [ ] 1. Add GRDB and define the store schema/migrations: `meetings`, `tracks`, `speakers`,
+- [x] 1. Add GRDB and define the store schema/migrations: `meetings`, `tracks`, `speakers`,
   `artifacts` (paths, statuses, model versions).
-- [ ] 2. Migrate existing file-based meetings into the database on launch; make it idempotent.
-- [ ] 3. Implement store CRUD: create, update status, list, show, delete; transactions and
+- [x] 2. Migrate existing file-based meetings into the database on launch; make it idempotent.
+- [x] 3. Implement store CRUD: create, update status, list, show, delete; transactions and
   atomic file writes.
-- [ ] 4. Add index fields: title, date, duration, participants, processing status, transcript and
+- [x] 4. Add index fields: title, date, duration, participants, processing status, transcript and
   summary paths, ASR/diarization/LLM versions.
-- [ ] 5. Implement the Markdown renderer: frontmatter, summary placeholders, decisions, action
+- [x] 5. Implement the Markdown renderer: frontmatter, summary placeholders, decisions, action
   items, and a timestamped transcript with speaker names.
-- [ ] 6. Sanitize filenames, handle collisions, and write atomically; never overwrite a user file
+- [x] 6. Sanitize filenames, handle collisions, and write atomically; never overwrite a user file
   without a backup or confirmation.
-- [ ] 7. Implement Obsidian export to the configured vault path; create the folder if needed;
+- [x] 7. Implement Obsidian export to the configured vault path; create the folder if needed;
   reveal the file in Finder.
-- [ ] 8. Add CLI commands: `meet list`, `meet show <id>`, `meet export <id>`, and
+- [x] 8. Add CLI commands: `meet list`, `meet show <id>`, `meet export <id>`, and
   `meet delete <id> --yes`.
-- [ ] 9. Regenerate `notes.md` after transcript changes or speaker renames; keep section ordering
+- [x] 9. Regenerate `notes.md` after transcript changes or speaker renames; keep section ordering
   stable.
-- [ ] 10. Propagate speaker renames to the database, `speakers.json`, and the exported Markdown.
-- [ ] 11. Add the privacy option "delete audio after export" (off by default) and a storage-usage
+- [x] 10. Propagate speaker renames to the database, `speakers.json`, and the exported Markdown.
+- [x] 11. Add the privacy option "delete audio after export" (off by default) and a storage-usage
   report.
-- [ ] 12. Extend `meet doctor` with vault/store permission checks.
+- [x] 12. Extend `meet doctor` with vault/store permission checks.
 - [ ] 13. **STOP — USER TEST GATE.** User exports a real meeting to Obsidian, opens it, checks
   frontmatter/formatting/timestamps, renames a speaker, and re-exports. Report formatting issues
   and anything that breaks Obsidian rendering.
@@ -309,7 +309,7 @@ transcript.
   atomic writes, rename propagation, delete safety, and vault export. Final step.
 
 > **Commit checkpoint (user only):**
-> `git add Package.swift Sources Tests Apps Scripts docs todo.md`
+> `git add Package.swift Package.resolved Sources Tests Apps Scripts docs README.md todo.md`
 > → `git commit -m "phase 4: meeting store and Obsidian Markdown export"`
 
 ---

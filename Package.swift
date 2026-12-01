@@ -20,12 +20,17 @@ let package = Package(
             url: "https://github.com/FluidInference/FluidAudio.git",
             exact: "0.9.1"
         ),
+        .package(
+            url: "https://github.com/groue/GRDB.swift.git",
+            exact: "7.12.1"
+        ),
     ],
     targets: [
         .target(
             name: "MeetingCore",
             dependencies: [
                 .product(name: "FluidAudio", package: "FluidAudio"),
+                .product(name: "GRDB", package: "GRDB.swift"),
             ],
             linkerSettings: [
                 .linkedFramework("AVFoundation"),
