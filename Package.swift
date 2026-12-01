@@ -1,0 +1,41 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "MeetSummary",
+    platforms: [
+        .macOS(.v15),
+    ],
+    products: [
+        .library(name: "MeetingCore", targets: ["MeetingCore"]),
+        .executable(name: "meet", targets: ["meet"]),
+    ],
+    dependencies: [
+        .package(
+            url: "https://github.com/apple/swift-argument-parser.git",
+            exact: "1.8.2"
+        ),
+        // Pinned now, linked into MeetingCore in Phase 2 (ASR + diarization).
+        .package(
+            url: "https://github.com/FluidInference/FluidAudio.git",
+            exact: "0.9.1"
+        ),
+    ],
+    targets: [
+        .target(
+            name: "MeetingCore",
+            dependencies: []
+        ),
+        .executableTarget(
+            name: "meet",
+            dependencies: [
+                "MeetingCore",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
+        ),
+        .testTarget(
+            name: "MeetingCoreTests",
+            dependencies: ["MeetingCore"]
+        ),
+    ]
+)

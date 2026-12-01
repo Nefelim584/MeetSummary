@@ -1,0 +1,43 @@
+# MeetSummary
+
+Local meeting transcription and summary for macOS. Microphone and system audio are captured as two
+independent tracks, transcribed on-device, diarized, and summarized by a local LLM. No audio,
+transcript, or summary leaves the machine.
+
+Status: Phase 0 (bootstrap: Swift package, CLI, doctor, empty SwiftUI app). The full phased plan
+lives in [`todo.md`](todo.md).
+
+## Quick start
+
+```bash
+make build          # swift build
+make doctor         # run prerequisite checks
+make app            # generate and build the SwiftUI app
+```
+
+Xcode must be installed and selected:
+
+```bash
+sudo xcode-select -s /Applications/Xcode.app
+sudo xcodebuild -license accept
+```
+
+See [`Scripts/README.md`](Scripts/README.md) for targets, environment overrides, and the Phase 0
+test gate.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `Sources/MeetingCore` | Config, paths, logging, doctor, local LLM client |
+| `Sources/meet` | `meet` CLI (`version`, `doctor`, `llm check`) |
+| `Apps/MeetingApp` | SwiftUI app (Doctor screen in Phase 0) |
+| `Tests/MeetingCoreTests` | Swift Testing unit tests |
+| `Scripts` | Developer documentation |
+| `Prompts` | LLM prompt templates (Phase 5) |
+| `Eval` | Python evaluation scaffold (kept separate from the app) |
+
+## Privacy
+
+Logs never contain transcript text by default. Recordings and models live outside the repository
+under `~/Library/Application Support/MeetSummary/` and `~/models/`.

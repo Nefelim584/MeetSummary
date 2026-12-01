@@ -1,0 +1,197 @@
+import Foundation
+
+public enum LLMHealth: Sendable, Equatable {
+    case up(models: [String])
+    case down(reason: String)
+
+    public var isUp: Bool {
+        if case .up = self { return true }
+        return false
+    }
+
+    public var models: [String] {
+        if case .up(let models) = self { return models }
+        return []
+    }
+
+    public var reason: String? {
+        if case .down(let reason) = self { return reason }
+        return nil
+    }
+}
+
+public enum LLMClientError: Error, Sendable, Equatable, LocalizedError {
+    case transport(String)
+    case httpStatus(Int, String)
+    case decoding(String)
+    case emptyResponse
+
+    public var errorDescription: String? {
+        switch self {
+        case .transport(let message):
+            return "Transport error: \(message)"
+        case .httpStatus(let code, let body):
+            return "HTTP \(code): \(body)"
+        case .decoding(let message):
+            return "Invalid LLM response: \(message)"
+        case .emptyResponse:
+            return "LLM returned an empty response"
+        }
+    }
+}
+
+public struct LLMChatResult: Sendable, Equatable {
+    public let text: String
+    public let elapsedSeconds: TimeInterval
+    public let completionTokens: Int?
+
+    public init(text: String, elapsedSeconds: TimeInterval, completionTokens: Int?) {
+        self.text = text
+        self.elapsedSeconds = elapsedSeconds
+        self.completionTokens = completionTokens
+    }
+
+    public var tokensPerSecond: Double? {
+        guard let completionTokens, completionTokens > 0, elapsedSeconds > 0 else { return nil }
+        return Double(completionTokens) / elapsedSeconds
+    }
+}
+
+public struct LLMClient: Sendable {
+    public let config: LLMConfig
+
+    public init(config: LLMConfig) {
+        self.config = config
+    }
+
+    public func health(timeout: TimeInterval = 2) async -> LLMHealth {
+        var request = URLRequest(url: config.modelsURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return .down(reason: "non-HTTP response")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                return .down(reason: "HTTP \(http.statusCode)")
+            }
+            let models = try JSONDecoder().decode(ModelsResponse.self, from: data)
+            return .up(models: models.data.map(\.id))
+        } catch {
+            return .down(reason: error.localizedDescription)
+        }
+    }
+
+    public func chat(
+        prompt: String,
+        maxTokens: Int = 128,
+        temperature: Double = 0.2
+    ) async throws -> LLMChatResult {
+        let body = ChatRequest(
+            model: "local",
+            messages: [.init(role: "user", content: prompt)],
+            temperature: temperature,
+            maxTokens: maxTokens,
+            stream: false
+        )
+
+        var request = URLRequest(url: config.chatCompletionsURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 180
+        do {
+            request.httpBody = try JSONEncoder().encode(body)
+        } catch {
+            throw LLMClientError.decoding(error.localizedDescription)
+        }
+
+        let start = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw LLMClientError.transport(error.localizedDescription)
+        }
+        let elapsed = Date().timeIntervalSince(start)
+
+        guard let http = response as? HTTPURLResponse else {
+            throw LLMClientError.transport("non-HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LLMClientError.httpStatus(
+                http.statusCode,
+                Self.truncated(String(decoding: data, as: UTF8.self))
+            )
+        }
+        guard let decoded = try? JSONDecoder().decode(ChatResponse.self, from: data) else {
+            throw LLMClientError.decoding("unexpected chat completion payload")
+        }
+        guard let text = decoded.choices.first?.message.content, !text.isEmpty else {
+            throw LLMClientError.emptyResponse
+        }
+
+        return LLMChatResult(
+            text: text,
+            elapsedSeconds: elapsed,
+            completionTokens: decoded.usage?.completionTokens
+        )
+    }
+
+    private static func truncated(_ text: String, limit: Int = 400) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "…"
+    }
+}
+
+private struct ModelsResponse: Decodable {
+    struct Model: Decodable {
+        let id: String
+    }
+
+    let data: [Model]
+}
+
+private struct ChatRequest: Encodable {
+    struct Message: Encodable {
+        let role: String
+        let content: String
+    }
+
+    let model: String
+    let messages: [Message]
+    let temperature: Double
+    let maxTokens: Int
+    let stream: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case messages
+        case temperature
+        case maxTokens = "max_tokens"
+        case stream
+    }
+}
+
+private struct ChatResponse: Decodable {
+    struct Choice: Decodable {
+        struct Message: Decodable {
+            let content: String?
+        }
+
+        let message: Message
+    }
+
+    struct Usage: Decodable {
+        let completionTokens: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case completionTokens = "completion_tokens"
+        }
+    }
+
+    let choices: [Choice]
+    let usage: Usage?
+}

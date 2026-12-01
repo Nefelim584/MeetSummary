@@ -1,0 +1,88 @@
+# Scripts and developer commands
+
+All commands are run from the repository root.
+
+## Prerequisites
+
+- Xcode 26 or newer, installed, selected, and its license accepted:
+
+  ```bash
+  sudo xcode-select -s /Applications/Xcode.app
+  sudo xcodebuild -license accept
+  ```
+
+- XcodeGen:
+
+  ```bash
+  brew install xcodegen
+  ```
+
+- `llm` wrapper at `~/bin/llm` (override with `MEETSUM_LLM_BIN`) and the Qwen3.5-4B Q6_K GGUF at
+  `~/models/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q6_K.gguf` (override with
+  `MEETSUM_LLM_MODEL`).
+
+## Make targets
+
+| Target | Action |
+|---|---|
+| `make build` | `swift build` |
+| `make test` | `swift test` |
+| `make app` | `xcodegen generate` + `xcodebuild` Debug build |
+| `make doctor` | `swift run meet doctor` |
+| `make version` | `swift run meet version` |
+| `make clean` | Remove SwiftPM and Xcode build products |
+
+## CLI
+
+```bash
+swift run meet version [--json]
+swift run meet doctor [--json] [--start-llm]
+swift run meet llm check [--json] [--start] [--prompt "..."]
+
+# Start the local server manually:
+llm -s -Q4u -p 8090 -c 16384 -g 32 -t 8
+
+# One-shot health check plus a prompt against an already running server:
+swift run meet llm check --prompt "Reply with one word: ok"
+
+# Let the CLI start a temporary server, check it, send a prompt, and stop it:
+swift run meet llm check --start --prompt "Reply with one word: ok"
+```
+
+`doctor` exits non-zero only when a check fails; warnings (for example an LLM server that is not
+running yet) do not fail the command.
+
+## Environment overrides
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEETSUM_APP_SUPPORT` | `~/Library/Application Support/MeetSummary` | Base app-support directory |
+| `MEETSUM_RECORDINGS_DIR` | `<app-support>/Recordings` | Recording output |
+| `MEETSUM_MODELS_DIR` | `<app-support>/Models` | ASR/diarization model cache |
+| `MEETSUM_LOGS_DIR` | `~/Library/Logs/MeetSummary` | Rotating log files |
+| `MEETSUM_VAULT_DIR` | `~/Documents/Obsidian Vault` | Obsidian export target |
+| `MEETSUM_LLM_BIN` | `~/bin/llm`, then `PATH` | `llm` launcher |
+| `MEETSUM_LLM_HOST` | `127.0.0.1` | Server host |
+| `MEETSUM_LLM_PORT` | `8090` | Server port |
+| `MEETSUM_LLM_CONTEXT` | `16384` | Context size (`-c`) |
+| `MEETSUM_LLM_GPU_LAYERS` | `32` | Offloaded layers (`-g`) |
+| `MEETSUM_LLM_THREADS` | `8` | Threads (`-t`) |
+| `MEETSUM_LLM_MODEL` | Qwen3.5-4B Q6_K path | GGUF file |
+| `MEETSUM_LLM_PRESET` | `-Q4u` | `llm` model preset |
+
+## Phase 0 user test gate
+
+1. `make doctor` — report failed checks and warnings.
+2. In a second terminal, start the server:
+
+   ```bash
+   llm -s -Q4u -p 8090 -c 16384 -g 32 -t 8
+   ```
+
+3. In the first terminal:
+
+   ```bash
+   swift run meet llm check --prompt "Reply with one word: ok"
+   ```
+
+Report which checks fail, whether the server answers, and the observed tokens/second.

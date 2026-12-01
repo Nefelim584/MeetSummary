@@ -8,3 +8,25 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Swift / Xcode build products
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcodeproj/
+Apps/MeetingApp/Info.plist
+
+# Recordings and models never belong in git
+Recordings/
+Models/
+*.wav
+*.caf
+*.gguf
+
+# Logs
+*.log
+
+# macOS
+.DS_Store

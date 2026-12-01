@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** planning
+**Status:** phase 0 implementation complete (app builds; user test gate pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -100,34 +100,34 @@
 checks the machine before any audio work.
 **Deliverable:** `make build`, `make test`, `make app`, and `swift run meet doctor` work.
 
-- [ ] 1. Install Xcode 26 and XcodeGen:
+- [x] 1. Install Xcode 26 and XcodeGen:
   `brew install xcodegen`; select Xcode with `sudo xcode-select -s /Applications/Xcode.app`;
   verify `xcodebuild -version`, `swift --version`, `xcodegen --version`.
-- [ ] 2. Create the root `Package.swift` with:
+- [x] 2. Create the root `Package.swift` with:
   `MeetingCore` library, `meet` CLI executable, `MeetingCoreTests` target; platform `.macOS(.v15)`.
-- [ ] 3. Add pinned dependencies: FluidAudio (exact version), swift-argument-parser.
+- [x] 3. Add pinned dependencies: FluidAudio (exact version), swift-argument-parser.
   Do not add an LLM SDK; talk to `llm` over HTTP.
-- [ ] 4. Create `project.yml` for XcodeGen: app target `MeetingApp`, bundle ID
+- [x] 4. Create `project.yml` for XcodeGen: app target `MeetingApp`, bundle ID
   `com.nefelim584.MeetSummary`, Info.plist keys `NSMicrophoneUsageDescription` and
   `NSAudioCaptureUsageDescription`, local package dependency.
-- [ ] 5. Generate the project with `xcodegen generate`, build it, launch the empty SwiftUI app.
-- [ ] 6. Add the directory layout:
+- [x] 5. Generate the project with `xcodegen generate`, build it, launch the empty SwiftUI app.
+- [x] 6. Add the directory layout:
   `Sources/MeetingCore`, `Sources/meet`, `Apps/MeetingApp`, `Tests/MeetingCoreTests`,
   `Scripts`, `Prompts`, `Eval` (Python stays separate).
-- [ ] 7. Extend `.gitignore`: `.build/`, `DerivedData/`, `*.xcuserstate`,
+- [x] 7. Extend `.gitignore`: `.build/`, `DerivedData/`, `*.xcuserstate`,
   `Apps/MeetingApp/MeetingApp.xcodeproj/` (generated), `Recordings/`, `Models/`, `*.wav`, `*.caf`.
-- [ ] 8. Implement `AppConfig` and `Paths`: Application Support, Recordings, Models, Logs,
+- [x] 8. Implement `AppConfig` and `Paths`: Application Support, Recordings, Models, Logs,
   Obsidian vault; environment-variable overrides for development.
-- [ ] 9. Implement `Doctor` checks: macOS version, architecture, RAM, free disk, Xcode presence,
+- [x] 9. Implement `Doctor` checks: macOS version, architecture, RAM, free disk, Xcode presence,
   microphone authorization, `llm` binary/help, model directories, vault writability.
-- [ ] 10. Implement `LLMConfig`/health check: parse `llm -h`, verify the binary, check
+- [x] 10. Implement `LLMConfig`/health check: parse `llm -h`, verify the binary, check
   `http://127.0.0.1:<port>/v1/models`; optionally start and stop a test server.
-- [ ] 11. Add `meet doctor` and `meet version` with human-readable and `--json` output.
-- [ ] 12. Add `os.Logger` categories and a rotating log file under
+- [x] 11. Add `meet doctor` and `meet version` with human-readable and `--json` output.
+- [x] 12. Add `os.Logger` categories and a rotating log file under
   `~/Library/Logs/MeetSummary`; never log transcript text.
-- [ ] 13. Add `Makefile` targets: `build`, `test`, `app`, `doctor`, `clean`; document them in
+- [x] 13. Add `Makefile` targets: `build`, `test`, `app`, `doctor`, `clean`; document them in
   `Scripts/README.md`.
-- [ ] 14. Add a minimal app "Doctor" screen showing check results and buttons to open the relevant
+- [x] 14. Add a minimal app "Doctor" screen showing check results and buttons to open the relevant
   Privacy settings.
 - [ ] 15. **STOP — USER TEST GATE.** User runs:
   `make doctor`; starts `llm -s -Q4u -p 8090 -c 16384` in a second terminal; sends one test prompt.
@@ -136,7 +136,7 @@ checks the machine before any audio work.
   Mock the filesystem and LLM health endpoint. Final step of this phase.
 
 > **Commit checkpoint (user only):**
-> `git status --short` → `git add Package.swift project.yml Sources Tests Apps Scripts .gitignore todo.md`
+> `git status --short` → `git add Package.swift Package.resolved project.yml Sources Tests Apps Scripts Prompts Eval Makefile README.md .gitignore todo.md`
 > → `git commit -m "phase 0: bootstrap macOS app, CLI, and doctor"`
 > Do not use `git add .`.
 

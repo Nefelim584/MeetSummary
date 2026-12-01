@@ -1,0 +1,68 @@
+name: MeetingApp
+
+# The generated project must live next to Package.swift. A nested project directory
+# makes XcodeGen add the local package root as a folder reference, and Xcode then
+# fails to resolve the package product.
+
+options:
+  bundleIdPrefix: com.nefelim584
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  minimumXcodeGenVersion: 2.49.0
+
+packages:
+  MeetSummary:
+    path: .
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+
+targets:
+  MeetingApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/MeetingApp
+        excludes:
+          - Info.plist
+          - MeetingApp.xcodeproj
+    dependencies:
+      - package: MeetSummary
+        product: MeetingCore
+    info:
+      path: Apps/MeetingApp/Info.plist
+      properties:
+        CFBundleDisplayName: MeetSummary
+        CFBundleName: MeetSummary
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "15.0"
+        NSPrincipalClass: NSApplication
+        NSMicrophoneUsageDescription: "MeetSummary records your microphone to transcribe meetings locally."
+        NSAudioCaptureUsageDescription: "MeetSummary captures system audio so remote participants are transcribed locally."
+        NSHumanReadableCopyright: "Copyright © 2026 nefelim584. All rights reserved."
+        LSApplicationCategoryType: "public.app-category.productivity"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nefelim584.MeetSummary
+        PRODUCT_NAME: MeetSummary
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+
+schemes:
+  MeetingApp:
+    build:
+      targets:
+        MeetingApp: all
+    run:
+      config: Debug
+    archive:
+      config: Release
