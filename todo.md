@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 5 implemented (local LLM summaries with chunking and validation; user gates pending)
+**Status:** phase 5 gate 1 passed (real-meeting summary accepted; long-meeting gate pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -346,9 +346,9 @@ transcript.
   app exits.
 - [x] 12. Add quality guards: no invented owners/dates; each action item must cite a transcript
   timestamp; flag unverifiable claims.
-- [ ] 13. **STOP — USER TEST GATE.** User summarizes a real meeting. Compare the summary, decisions,
+- [x] 13. **STOP — USER TEST GATE.** User summarizes a real meeting. Compare the summary, decisions,
   and action items with their memory. Report omissions, inventions, and total time.
-- [ ] 14. Tune the prompt, chunk size, temperature, and `-c` based on feedback. Record the chosen
+- [x] 14. Tune the prompt, chunk size, temperature, and `-c` based on feedback. Record the chosen
   settings in `Prompts/README.md`.
 - [ ] 15. **STOP — USER TEST GATE 2.** User summarizes a 45–60 minute meeting to exercise
   map-reduce. Report quality, wall time, and memory pressure.

@@ -92,5 +92,8 @@ by the command.
 
 ## Phase 5 gates
 
-1. Summarize a real meeting and compare summary/decisions/action items with memory.
-2. Summarize a 45–60 minute meeting to exercise map-reduce; report wall time and memory pressure.
+1. **Passed:** a real meeting summary/decisions/action items compared with memory; no tuning changes
+   were required.
+2. **Pending:** a real 45–60 minute meeting to exercise map-reduce. A synthetic 45-minute transcript
+   produced 3 chunks, 4 LLM requests, 1044 completion tokens, and 106 s wall time on the M1 Pro;
+   the server was stopped afterward.
