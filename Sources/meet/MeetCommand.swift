@@ -22,6 +22,7 @@ struct Meet: AsyncParsableCommand {
             ExportCommand.self,
             DeleteCommand.self,
             StorageCommand.self,
+            SummarizeCommand.self,
         ]
     )
 }

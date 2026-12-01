@@ -1,0 +1,7 @@
+Extract evidence from part {{part}} of {{total}} of a meeting.
+Preserve exact speaker names and [HH:MM:SS] timestamps. Do not summarize the whole
+meeting yet. Return concise plain-text bullets for: decisions, action items (with
+owner/date only if explicitly stated), open questions, and important facts.
+
+TRANSCRIPT PART:
+{{transcript}}

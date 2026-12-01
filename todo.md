@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 4 complete (local meeting library and Obsidian export; tests green)
+**Status:** phase 5 implemented (local LLM summaries with chunking and validation; user gates pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -319,32 +319,32 @@ transcript.
 **Goal:** generate structured meeting notes and action items with the installed local LLM.
 **Deliverable:** `meet summarize <meeting>` writes `summary.json` and updates `notes.md`.
 
-- [ ] 1. Define `LLMConfig`: binary path, preset `-Q4u`, host/port, context, GPU layers, threads;
+- [x] 1. Define `LLMConfig`: binary path, preset `-Q4u`, host/port, context, GPU layers, threads;
   defaults `llm -s -Q4u -p 8090 -c 16384 -g 32 -t 8`; allow env/CLI overrides.
-- [ ] 2. Implement `LLMProcessManager`: spawn with an argument array (no shell), capture
+- [x] 2. Implement `LLMProcessManager`: spawn with an argument array (no shell), capture
   stdout/stderr to a log, wait for `/v1/models`, detect port conflicts, stop gracefully, and kill
   orphans on app exit.
-- [ ] 3. Implement `LLMClient`: `/v1/models` and `/v1/chat/completions` with timeouts, one retry,
+- [x] 3. Implement `LLMClient`: `/v1/models` and `/v1/chat/completions` with timeouts, one retry,
   and token-usage parsing.
-- [ ] 4. Probe whether the server supports JSON/structured output; document the fallback if it
+- [x] 4. Probe whether the server supports JSON/structured output; document the fallback if it
   does not. Never depend on an unsupported flag.
-- [ ] 5. Define the summary JSON schema and prompt templates: system role, meeting metadata,
+- [x] 5. Define the summary JSON schema and prompt templates: system role, meeting metadata,
   participants, transcript with timestamps, required sections (`summary`, `decisions`,
   `action_items`, `open_questions`).
-- [ ] 6. Implement transcript serialization with a token budget: drop word-level data, keep
+- [x] 6. Implement transcript serialization with a token budget: drop word-level data, keep
   speaker/turn timestamps, truncate individual long turns safely.
-- [ ] 7. Implement chunking by speaker turns (~6k tokens per chunk, one-turn overlap) and a
+- [x] 7. Implement chunking by speaker turns (~6k tokens per chunk, one-turn overlap) and a
   map-reduce flow: extract per-chunk facts, then synthesize the final summary.
-- [ ] 8. Implement JSON extraction/validation/repair: strip code fences, parse, validate required
+- [x] 8. Implement JSON extraction/validation/repair: strip code fences, parse, validate required
   fields, verify timestamps exist in the transcript, and retry once with validation errors.
   Fall back to plain Markdown if JSON remains invalid.
-- [ ] 9. Implement `meet summarize` with `--force`, `--dry-run` (print token estimate), `--llm-url`
+- [x] 9. Implement `meet summarize` with `--force`, `--dry-run` (print token estimate), `--llm-url`
   (attach to an existing server), and `--start-llm` (spawn and stop).
-- [ ] 10. Write `summary.json` and update `notes.md`; store model name, prompt version, token usage,
+- [x] 10. Write `summary.json` and update `notes.md`; store model name, prompt version, token usage,
   duration, and warnings.
-- [ ] 11. Add cancellation/timeout and cleanup; never leave a llama-server child running after the
+- [x] 11. Add cancellation/timeout and cleanup; never leave a llama-server child running after the
   app exits.
-- [ ] 12. Add quality guards: no invented owners/dates; each action item must cite a transcript
+- [x] 12. Add quality guards: no invented owners/dates; each action item must cite a transcript
   timestamp; flag unverifiable claims.
 - [ ] 13. **STOP — USER TEST GATE.** User summarizes a real meeting. Compare the summary, decisions,
   and action items with their memory. Report omissions, inventions, and total time.
@@ -358,7 +358,7 @@ transcript.
   integration test. Final step.
 
 > **Commit checkpoint (user only):**
-> `git add Package.swift Sources Tests Apps Scripts Prompts docs todo.md`
+> `git add Package.swift Package.resolved Sources Tests Apps Scripts Prompts docs README.md todo.md`
 > → `git commit -m "phase 5: local LLM summary with chunking and validation"`
 
 ---

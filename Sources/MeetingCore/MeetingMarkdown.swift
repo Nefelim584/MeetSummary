@@ -38,7 +38,8 @@ public enum MeetingMarkdown {
         meeting: MeetingMetadata,
         transcript: Transcript?,
         speakers: SpeakerRegistry?,
-        generatedAt: Date
+        generatedAt: Date,
+        summary: MeetingSummary? = nil
     ) -> String {
         let title = displayTitle(meeting.title)
         let participantNames = resolvedParticipants(
@@ -72,19 +73,59 @@ public enum MeetingMarkdown {
         lines.append("")
         lines.append("## Summary")
         lines.append("")
-        lines.append("_Not generated yet._")
+        if let summary, !summary.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append(summary.summary.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            lines.append("_Not generated yet._")
+        }
+        if let summary, summary.fallback {
+            lines.append("")
+            lines.append("> Warning: the model did not return the structured summary; this is the raw fallback.")
+        }
         lines.append("")
         lines.append("## Decisions")
         lines.append("")
-        lines.append("_None captured yet._")
+        if let decisions = summary?.decisions, !decisions.isEmpty {
+            for decision in decisions {
+                lines.append("- \(decision)")
+            }
+        } else {
+            lines.append("_None captured yet._")
+        }
         lines.append("")
         lines.append("## Action items")
         lines.append("")
-        lines.append("- [ ] _None captured yet._")
+        if let items = summary?.actionItems, !items.isEmpty {
+            for item in items {
+                var line = "- [ ] \(item.text)"
+                var meta: [String] = []
+                if let timestamp = item.timestamp, !timestamp.isEmpty {
+                    meta.append("timestamp \(timestamp)")
+                }
+                if let owner = item.owner, !owner.isEmpty {
+                    meta.append("owner \(owner)")
+                }
+                if let due = item.due, !due.isEmpty {
+                    meta.append("due \(due)")
+                }
+                if !meta.isEmpty {
+                    line += " — " + meta.joined(separator: ", ")
+                }
+                lines.append(line)
+            }
+        } else {
+            lines.append("- [ ] _None captured yet._")
+        }
         lines.append("")
         lines.append("## Open questions")
         lines.append("")
-        lines.append("_None captured yet._")
+        if let questions = summary?.openQuestions, !questions.isEmpty {
+            for question in questions {
+                lines.append("- \(question)")
+            }
+        } else {
+            lines.append("_None captured yet._")
+        }
         lines.append("")
         lines.append("## Transcript")
         lines.append("")
@@ -230,11 +271,13 @@ public enum MeetingExportService {
         let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
         let transcript = try? TranscriptStore.load(from: directory)
         let speakers = SpeakerStore.loadIfPresent(from: directory)
+        let summary = SummaryStore.loadIfPresent(from: directory)
         let content = MeetingMarkdown.render(
             meeting: meeting,
             transcript: transcript,
             speakers: speakers,
-            generatedAt: options.generatedAt
+            generatedAt: options.generatedAt,
+            summary: summary
         )
 
         let notesURL = directory.appendingPathComponent("notes.md", isDirectory: false)
@@ -270,6 +313,42 @@ public enum MeetingExportService {
         )
     }
 
+    /// Write notes.md after a summary, and refresh an existing vault export.
+    @discardableResult
+    public static func writeNotes(
+        meeting: MeetingMetadata,
+        library: MeetingLibrary
+    ) throws -> URL {
+        let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
+        let notes = directory.appendingPathComponent("notes.md", isDirectory: false)
+        let transcript = try? TranscriptStore.load(from: directory)
+        let speakers = SpeakerStore.loadIfPresent(from: directory)
+        let summary = SummaryStore.loadIfPresent(from: directory)
+        let content = MeetingMarkdown.render(
+            meeting: meeting,
+            transcript: transcript,
+            speakers: speakers,
+            generatedAt: Date(),
+            summary: summary
+        )
+        try MeetingMarkdown.writeAtomically(content, to: notes)
+        try library.refresh(meeting: meeting)
+
+        if let exportPath = try library.meeting(id: meeting.id)?.artifact(.export)?.path {
+            let exportURL = URL(fileURLWithPath: exportPath, isDirectory: false)
+            if !FileManager.default.fileExists(atPath: exportURL.path)
+                || isOwnExport(exportURL, meetingID: meeting.id) {
+                try MeetingMarkdown.writeAtomically(content, to: exportURL)
+                try library.recordExport(
+                    meetingID: meeting.id,
+                    path: exportURL,
+                    notesPath: notes
+                )
+            }
+        }
+        return notes
+    }
+
     /// Regenerate notes.md and a previously recorded export, if either exists.
     @discardableResult
     public static func refreshExisting(
@@ -286,11 +365,13 @@ public enum MeetingExportService {
 
         let transcript = try? TranscriptStore.load(from: directory)
         let speakers = SpeakerStore.loadIfPresent(from: directory)
+        let summary = SummaryStore.loadIfPresent(from: directory)
         let content = MeetingMarkdown.render(
             meeting: meeting,
             transcript: transcript,
             speakers: speakers,
-            generatedAt: Date()
+            generatedAt: Date(),
+            summary: summary
         )
         try MeetingMarkdown.writeAtomically(content, to: notes)
         var refreshed = [notes]

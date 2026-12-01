@@ -1,0 +1,22 @@
+Create the final meeting notes for the meeting below. Use only the evidence.
+Return JSON only, with exactly these keys:
+{
+  "summary": "one paragraph",
+  "decisions": ["..."],
+  "action_items": [
+    {"text": "...", "owner": null, "due": null, "timestamp": "HH:MM:SS"}
+  ],
+  "open_questions": ["..."]
+}
+
+Requirements:
+- Every action item must include a timestamp copied from the evidence.
+- owner and due may be null unless explicitly present in the evidence.
+- Do not invent facts. Prefer fewer, grounded items.
+- Keep the summary concise but complete.
+
+MEETING: {{title}}
+DATE: {{date}}
+PARTICIPANTS: {{participants}}
+
+{{evidence}}

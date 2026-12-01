@@ -40,6 +40,16 @@ public enum LLMClientError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
+public struct LLMMessage: Codable, Sendable, Equatable {
+    public let role: String
+    public let content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
 public struct LLMChatResult: Sendable, Equatable {
     public let text: String
     public let elapsedSeconds: TimeInterval
@@ -110,11 +120,65 @@ public struct LLMClient: Sendable {
     public func chat(
         prompt: String,
         maxTokens: Int = 128,
-        temperature: Double = 0.2
+        temperature: Double = 0.2,
+        timeout: TimeInterval = 180
+    ) async throws -> LLMChatResult {
+        try await chat(
+            messages: [LLMMessage(role: "user", content: prompt)],
+            maxTokens: maxTokens,
+            temperature: temperature,
+            timeout: timeout
+        )
+    }
+
+    public func chat(
+        messages: [LLMMessage],
+        maxTokens: Int = 128,
+        temperature: Double = 0.2,
+        timeout: TimeInterval = 180
+    ) async throws -> LLMChatResult {
+        var lastError: Error?
+        for attempt in 0..<2 {
+            do {
+                return try await chatOnce(
+                    messages: messages,
+                    maxTokens: maxTokens,
+                    temperature: temperature,
+                    timeout: timeout
+                )
+            } catch let error as LLMClientError {
+                lastError = error
+                if case .httpStatus(let code, _) = error, (400..<500).contains(code) {
+                    throw error
+                }
+                if attempt == 0 {
+                    try await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                throw error
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                if attempt == 0 {
+                    try await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                throw LLMClientError.transport(error.localizedDescription)
+            }
+        }
+        throw LLMClientError.transport(lastError?.localizedDescription ?? "chat failed")
+    }
+
+    private func chatOnce(
+        messages: [LLMMessage],
+        maxTokens: Int,
+        temperature: Double,
+        timeout: TimeInterval
     ) async throws -> LLMChatResult {
         let body = ChatRequest(
             model: "local",
-            messages: [.init(role: "user", content: prompt)],
+            messages: messages,
             temperature: temperature,
             maxTokens: maxTokens,
             stream: false
@@ -123,7 +187,7 @@ public struct LLMClient: Sendable {
         var request = URLRequest(url: config.chatCompletionsURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 180
+        request.timeoutInterval = timeout
         do {
             request.httpBody = try JSONEncoder().encode(body)
         } catch {
@@ -177,13 +241,8 @@ private struct ModelsResponse: Decodable {
 }
 
 private struct ChatRequest: Encodable {
-    struct Message: Encodable {
-        let role: String
-        let content: String
-    }
-
     let model: String
-    let messages: [Message]
+    let messages: [LLMMessage]
     let temperature: Double
     let maxTokens: Int
     let stream: Bool

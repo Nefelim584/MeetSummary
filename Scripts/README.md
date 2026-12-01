@@ -60,6 +60,11 @@ swift run meet export <meeting-id-or-prefix> [--output PATH] [--delete-audio] [-
 swift run meet delete <meeting-id-or-prefix> --yes [--keep-files] [--delete-export]
 swift run meet storage [--json]
 
+# Local summary:
+swift run meet summarize <meeting-id-or-prefix> [--force] [--dry-run]
+swift run meet summarize <meeting-id-or-prefix> --start-llm
+swift run meet summarize <meeting-id-or-prefix> --llm-url http://127.0.0.1:8090
+
 # Transcribe with the local Parakeet v3 model:
 swift run meet transcribe <meeting-id-or-prefix> [--track mic|system|all] [--force] [--json]
 swift run meet transcribe <meeting-id-or-prefix> --diarize
@@ -74,6 +79,8 @@ swift run meet rename-speaker <meeting-id-or-prefix> spk_0 "Alice"
 Diarization modes, speaker IDs, overlap handling, and the Phase 3 gate checklist are in
 [`docs/diarization.md`](../docs/diarization.md). Library schema, Markdown format, collision
 handling, and the Phase 4 gate checklist are in [`docs/library.md`](../docs/library.md).
+Summary schema, chunking, validation, and the Phase 5 gates are in
+[`docs/summarization.md`](../docs/summarization.md).
 
 Transcription models live under `~/Library/Application Support/MeetSummary/Models`; track caches
 live under `~/Library/Application Support/MeetSummary/TranscriptionCache`. Parse/word/cache details

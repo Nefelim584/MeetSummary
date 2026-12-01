@@ -431,6 +431,7 @@ public final class MeetingLibrary: @unchecked Sendable {
         var notesPath: String?
         var asrVersion: String?
         var diarizationVersion: String?
+        var llmVersion: String?
         var speakers: [LibrarySpeaker]
         var artifacts: [LibraryArtifact]
     }
@@ -443,6 +444,7 @@ public final class MeetingLibrary: @unchecked Sendable {
         let notesURL = directory.appendingPathComponent("notes.md")
 
         let transcript = try? TranscriptStore.load(from: directory)
+        let summary = SummaryStore.loadIfPresent(from: directory)
         let registry = try? SpeakerStore.load(from: directory)
         let fileManager = FileManager.default
         let transcriptPath = fileManager.fileExists(atPath: transcriptURL.path) ? transcriptURL.path : nil
@@ -468,6 +470,8 @@ public final class MeetingLibrary: @unchecked Sendable {
         } else {
             speakers = derivedSpeakers(from: transcript)
         }
+
+        let llmVersion = summary?.model
 
         let diarizationVersion: String?
         if speakers.contains(where: { $0.id.hasPrefix("spk_") || $0.id.hasPrefix("mic_spk_") }) {
@@ -516,7 +520,8 @@ public final class MeetingLibrary: @unchecked Sendable {
         artifacts.append(LibraryArtifact(
             kind: .summary,
             path: summaryPath,
-            status: summaryPath == nil ? "missing" : "ready"
+            status: summaryPath == nil ? "missing" : "ready",
+            modelVersion: llmVersion
         ))
         artifacts.append(LibraryArtifact(
             kind: .notes,
@@ -533,6 +538,7 @@ public final class MeetingLibrary: @unchecked Sendable {
             notesPath: notesPath,
             asrVersion: asrVersion,
             diarizationVersion: diarizationVersion,
+            llmVersion: llmVersion,
             speakers: speakers,
             artifacts: artifacts
         )
@@ -568,8 +574,8 @@ public final class MeetingLibrary: @unchecked Sendable {
             INSERT INTO meetings (
                 id, title, created_at, updated_at, duration_seconds, status, processing_status,
                 directory, error, participants, transcript_path, summary_path, notes_path,
-                asr_version, diarization_version, app_version, macos_version
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                asr_version, diarization_version, llm_version, app_version, macos_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 created_at = excluded.created_at,
@@ -585,6 +591,7 @@ public final class MeetingLibrary: @unchecked Sendable {
                 notes_path = excluded.notes_path,
                 asr_version = excluded.asr_version,
                 diarization_version = excluded.diarization_version,
+                llm_version = excluded.llm_version,
                 app_version = excluded.app_version,
                 macos_version = excluded.macos_version
             """, arguments: [
@@ -603,6 +610,7 @@ public final class MeetingLibrary: @unchecked Sendable {
                 snapshot.notesPath,
                 snapshot.asrVersion,
                 snapshot.diarizationVersion,
+                snapshot.llmVersion,
                 meeting.appVersion,
                 meeting.macOSVersion,
             ])
