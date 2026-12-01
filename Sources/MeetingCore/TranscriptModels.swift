@@ -10,6 +10,9 @@ public enum TranscriptWarningKind: String, Codable, Sendable {
     case duplicateBoundary
     case suspectedHallucination
     case languageUnknown
+    case speakerOverlap
+    case speakerUncertain
+    case echoSuspected
 }
 
 public struct TranscriptWarning: Codable, Sendable, Equatable {
@@ -30,19 +33,28 @@ public struct TranscriptWord: Codable, Sendable, Equatable, Identifiable {
     public var startTime: TimeInterval
     public var endTime: TimeInterval
     public var confidence: Float
+    public var speaker: String?
+    public var speakerConfidence: Float?
+    public var overlapRatio: Float?
 
     public init(
         id: String,
         text: String,
         startTime: TimeInterval,
         endTime: TimeInterval,
-        confidence: Float
+        confidence: Float,
+        speaker: String? = nil,
+        speakerConfidence: Float? = nil,
+        overlapRatio: Float? = nil
     ) {
         self.id = id
         self.text = text
         self.startTime = startTime
         self.endTime = endTime
         self.confidence = confidence
+        self.speaker = speaker
+        self.speakerConfidence = speakerConfidence
+        self.overlapRatio = overlapRatio
     }
 }
 
@@ -54,6 +66,9 @@ public struct TranscriptSegment: Codable, Sendable, Equatable, Identifiable {
     public var confidence: Float
     public var words: [TranscriptWord]
     public var warnings: [TranscriptWarning]
+    public var speaker: String?
+    public var speakerConfidence: Float?
+    public var overlapRatio: Float?
 
     public init(
         id: String,
@@ -62,7 +77,10 @@ public struct TranscriptSegment: Codable, Sendable, Equatable, Identifiable {
         text: String,
         confidence: Float,
         words: [TranscriptWord],
-        warnings: [TranscriptWarning]
+        warnings: [TranscriptWarning],
+        speaker: String? = nil,
+        speakerConfidence: Float? = nil,
+        overlapRatio: Float? = nil
     ) {
         self.id = id
         self.startTime = startTime
@@ -71,6 +89,9 @@ public struct TranscriptSegment: Codable, Sendable, Equatable, Identifiable {
         self.confidence = confidence
         self.words = words
         self.warnings = warnings
+        self.speaker = speaker
+        self.speakerConfidence = speakerConfidence
+        self.overlapRatio = overlapRatio
     }
 }
 
@@ -165,7 +186,7 @@ public struct TranscriptMetrics: Codable, Sendable, Equatable {
 }
 
 public struct Transcript: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var meetingID: UUID
@@ -174,6 +195,7 @@ public struct Transcript: Codable, Sendable, Equatable {
     public var tracks: [TrackTranscript]
     public var metrics: TranscriptMetrics
     public var warnings: [TranscriptWarning]
+    public var speakerStats: [SpeakerStats]?
 
     public init(
         schemaVersion: Int = Transcript.currentSchemaVersion,
@@ -182,7 +204,8 @@ public struct Transcript: Codable, Sendable, Equatable {
         generatedAt: Date,
         tracks: [TrackTranscript],
         metrics: TranscriptMetrics,
-        warnings: [TranscriptWarning] = []
+        warnings: [TranscriptWarning] = [],
+        speakerStats: [SpeakerStats]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.meetingID = meetingID
@@ -191,6 +214,7 @@ public struct Transcript: Codable, Sendable, Equatable {
         self.tracks = tracks
         self.metrics = metrics
         self.warnings = warnings
+        self.speakerStats = speakerStats
     }
 
     public func track(_ kind: TrackKind) -> TrackTranscript? {

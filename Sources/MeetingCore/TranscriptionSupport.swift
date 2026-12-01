@@ -208,7 +208,7 @@ enum SegmentBuilder {
         return segments
     }
 
-    private static func join(_ words: [String]) -> String {
+    static func join(_ words: [String]) -> String {
         var result = ""
         for word in words {
             if result.isEmpty {

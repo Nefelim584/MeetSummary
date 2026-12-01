@@ -34,11 +34,29 @@ struct TranscribeCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Print the resulting transcript JSON.")
     var json = false
 
+    @Flag(name: .long, help: "Run speaker diarization after transcription.")
+    var diarize = false
+
+    @Flag(
+        name: .customLong("diarize-mic"),
+        help: "Diarize the microphone track too (in-person meetings)."
+    )
+    var diarizeMic = false
+
+    @Flag(
+        name: .customLong("one-to-one"),
+        help: "Fast path: label mic as me and system as them, no diarizer."
+    )
+    var oneToOne = false
+
     func run() async throws {
         let config = AppConfig.live()
         Logging.bootstrap(paths: config.paths)
 
         do {
+            if oneToOne && diarizeMic {
+                throw DiarizationServiceError.conflictingOptions
+            }
             let meeting = try MeetingMetadataStore.find(
                 prefix: meetingID,
                 in: config.paths.recordings
@@ -56,14 +74,30 @@ struct TranscribeCommand: AsyncParsableCommand {
                 progress: progress
             )
 
+            var transcript = result.transcript
+            var diarization: DiarizationOutcome?
+            if diarize || diarizeMic || oneToOne {
+                Log.info(.diarization, "diarizing meeting \(meeting.id.uuidString)")
+                diarization = try await DiarizationService(paths: config.paths).diarize(
+                    meeting: meeting,
+                    transcript: transcript,
+                    options: DiarizationOptions(
+                        diarizeMic: diarizeMic,
+                        oneToOne: oneToOne
+                    ),
+                    progress: progress
+                )
+                transcript = diarization?.transcript ?? transcript
+            }
+
             if json {
-                CLIOutput.printData(try TranscriptStore.encode(result.transcript))
+                CLIOutput.printData(try TranscriptStore.encode(transcript))
                 return
             }
 
             print("Meeting:    \(meeting.title)")
             print("Transcript: \(result.transcriptURL.path)")
-            for track in result.transcript.tracks {
+            for track in transcript.tracks {
                 let cached = track.cached ? " (cache)" : ""
                 print(
                     "  \(track.kind.displayName): \(track.segments.count) segments, "
@@ -71,7 +105,7 @@ struct TranscribeCommand: AsyncParsableCommand {
                         + "language \(track.language ?? "unknown")\(cached)"
                 )
             }
-            let metrics = result.transcript.metrics
+            let metrics = transcript.metrics
             print("Model load: \(Format.seconds(metrics.modelLoadSeconds))")
             print(
                 "Processing: \(Format.seconds(metrics.processingSeconds)) "
@@ -82,6 +116,11 @@ struct TranscribeCommand: AsyncParsableCommand {
                 print("Peak memory: \(Format.bytes(Int64(peak)))")
             }
             print("Cache:      \(metrics.cacheHits) hit(s), \(metrics.cacheMisses) miss(es)")
+            if let diarization {
+                print("Diarization model load: \(Format.seconds(diarization.modelLoadSeconds))")
+                print("Diarization time:       \(Format.seconds(diarization.processingSeconds))")
+                printSpeakerSummary(diarization)
+            }
         } catch {
             CLIOutput.printError(error.localizedDescription)
             throw ExitCode.failure

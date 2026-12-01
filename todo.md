@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 2 complete (52 tests green; user commit pending)
+**Status:** phase 3 implemented (local diarization and speaker merge; user gate pending)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -239,26 +239,26 @@ This gives speaker separation for 1:1 calls for free and avoids clock-drift alig
 transcript.
 **Deliverable:** `transcript.json` with `me`, `spk_0`, `spk_1`, … per word and per segment.
 
-- [ ] 1. Add a `DiarizationEngine` protocol and a FluidAudio `OfflineDiarizerManager`
+- [x] 1. Add a `DiarizationEngine` protocol and a FluidAudio `OfflineDiarizerManager`
   implementation (pyannote community-1); keep model loading behind the protocol.
-- [ ] 2. Download/load the diarization models with progress; run on the system track by default;
+- [x] 2. Download/load the diarization models with progress; run on the system track by default;
   add `--diarize-mic` for in-person meetings.
-- [ ] 3. Normalize diarization segments to the meeting timeline and validate them (monotonic,
+- [x] 3. Normalize diarization segments to the meeting timeline and validate them (monotonic,
   non-negative, inside the track duration).
-- [ ] 4. Implement word-level speaker assignment: maximum temporal overlap wins; split ASR
+- [x] 4. Implement word-level speaker assignment: maximum temporal overlap wins; split ASR
   segments at speaker changes; mark the overlap ratio.
-- [ ] 5. Handle gaps, short turns, and overlapping speech: dominant speaker for the word, an
+- [x] 5. Handle gaps, short turns, and overlapping speech: dominant speaker for the word, an
   `overlap` flag, and a low-confidence marker; never leave a word without a label.
-- [ ] 6. Build a stable speaker registry (`spk_0`, `spk_1`, …) ordered by first appearance; write
+- [x] 6. Build a stable speaker registry (`spk_0`, `spk_1`, …) ordered by first appearance; write
   `speakers.json` with display names and colors.
-- [ ] 7. Add `meet rename-speaker <meeting> <spk-id> "Name"`; preserve names across re-runs.
-- [ ] 8. Merge mic and system transcripts chronologically; label the mic track `me` by default;
+- [x] 7. Add `meet rename-speaker <meeting> <spk-id> "Name"`; preserve names across re-runs.
+- [x] 8. Merge mic and system transcripts chronologically; label the mic track `me` by default;
   warn if the mic track appears to contain duplicated system audio (echo).
-- [ ] 9. Compute speaker stats: talk time, turns, word count; store them for UI and summary prompts.
-- [ ] 10. Add `meet diarize` and extend `meet transcribe --diarize`; update and validate the
+- [x] 9. Compute speaker stats: talk time, turns, word count; store them for UI and summary prompts.
+- [x] 10. Add `meet diarize` and extend `meet transcribe --diarize`; update and validate the
   transcript JSON.
-- [ ] 11. Extend `meet transcript --format txt` with speaker labels and low-confidence markers.
-- [ ] 12. Add the 1:1 fast path (skip the diarizer; `me`/`them`) and the in-person path
+- [x] 11. Extend `meet transcript --format txt` with speaker labels and low-confidence markers.
+- [x] 12. Add the 1:1 fast path (skip the diarizer; `me`/`them`) and the in-person path
   (`--diarize-mic`, labels `mic_spk_*`).
 - [ ] 13. **STOP — USER TEST GATE.** User tests three scenarios: a real 3-person remote call,
   a 1:1 call, and a 2-person in-person recording. Report speaker-label accuracy on non-overlapping
@@ -270,7 +270,7 @@ transcript.
   registry stability, chronological merge, echo warning, validation, and a mocked diarizer. Final step.
 
 > **Commit checkpoint (user only):**
-> `git add Sources Tests Apps Scripts docs todo.md`
+> `git add Sources Tests Apps Scripts docs README.md todo.md`
 > → `git commit -m "phase 3: local diarization and speaker merge"`
 
 ---

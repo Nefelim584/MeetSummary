@@ -1,0 +1,91 @@
+# Diarization and speaker merge (Phase 3)
+
+Phase 3 assigns speaker labels to the existing Parakeet transcript. It does not re-transcribe.
+
+## Modes
+
+| Mode | CLI | Mic labels | System labels | Diarizer |
+|---|---|---|---|---|
+| Remote meeting (default) | `meet diarize <id>` / `meet transcribe <id> --diarize` | `me` | `spk_0`, `spk_1`, … | pyannote community-1 on system track |
+| 1:1 fast path | `--one-to-one` | `me` | `them` | skipped |
+| In-person | `--diarize-mic` | `mic_spk_0`, … | `spk_0`, … | both tracks |
+
+The 1:1 fast path downloads no diarization model and completes in milliseconds. It is the intended
+path for a two-person remote call. Use the default diarizer for group calls and `--diarize-mic` when
+several people share one microphone.
+
+## Pipeline
+
+```text
+transcript.json
+  -> load system/mic track audio (16 kHz mono)
+  -> pyannote community-1 offline diarization
+     segmentation (powerset) + WeSpeaker embeddings + PLDA + VBx
+  -> raw speaker turns
+  -> canonical IDs ordered by first appearance: spk_0, spk_1, ...
+  -> word-level max-overlap assignment
+  -> split ASR segments at speaker changes
+  -> speaker stats + speakers.json
+  -> transcript.json (schema 2)
+```
+
+- Every word gets a label. If a word has no temporal overlap, the nearest diarization turn is used
+  with a low-confidence marker.
+- `overlapRatio` records how much of a word overlaps a different speaker.
+- Segments with speaker overlap get an `[overlap]` marker in text output; uncertain assignments get
+  `[low confidence]`.
+- Segment IDs are rebuilt per track after splitting; IDs are stable for the resulting transcript.
+- Multichannel system audio is downmixed by `AudioConverter` to 16 kHz mono before diarization.
+
+## Speaker registry
+
+`speakers.json` next to `transcript.json`:
+
+- `id`: `me`, `them`, `spk_N`, `mic_spk_N`;
+- `displayName`;
+- `color` from a fixed palette;
+- `track`;
+- `firstSeen` in meeting time.
+
+Canonical system/mic speaker IDs are ordered by first appearance in the diarization output. Renames
+are preserved across re-runs by matching the stable ID:
+
+```bash
+meet rename-speaker <meeting-id> spk_0 "Alice"
+```
+
+`speakerStats` in `transcript.json` records talk time, turns, and word count per speaker for the UI
+and summary prompts.
+
+## Echo warning
+
+If a significant fraction of microphone words also appears in the system transcript at nearly the
+same time, the transcript gets an `echoSuspected` warning. Headphones remain required; the warning
+is a safety net, not echo cancellation.
+
+## Models
+
+`pyannote community-1` offline models are downloaded under
+`~/Library/Application Support/MeetSummary/Models/speaker-diarization-coreml`. The first run compiles
+the CoreML bundles; later runs reuse the cache. Model loading is sequential: ASR is unloaded before
+diarization starts.
+
+## Limitations
+
+- Similar voices and heavy overlap can still be confused.
+- Very short turns may inherit the nearest speaker.
+- Mic and system speaker registries are separate; the same person on both tracks is not
+  automatically unified.
+- Diarization quality depends on clean, headphone-recorded tracks.
+- No live diarization labels; that remains UI-only in Phase 7.
+
+## Phase 3 gate checklist
+
+1. **3-person remote call** with headphones: run `meet transcribe <id> --diarize`, inspect
+   `meet transcript <id> --format txt`; report label accuracy on non-overlapping speech, confused
+   pairs, missed speakers, and overlap markers.
+2. **1:1 call**: `meet diarize <id> --one-to-one`; verify `me`/`them`, no diarizer download, and
+   correct `speakers.json`.
+3. **2-person in-person** recording: `meet diarize <id> --diarize-mic`; verify `mic_spk_*` labels.
+4. Rename a speaker and confirm the name survives a re-run and appears in text output.
+5. Report wall time, diarization model load time, memory pressure, and any echo warning.

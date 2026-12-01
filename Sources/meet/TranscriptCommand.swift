@@ -29,6 +29,14 @@ struct TranscriptCommand: ParsableCommand {
             let transcript = try TranscriptStore.load(
                 from: URL(fileURLWithPath: meeting.directory, isDirectory: true)
             )
+            let registry = SpeakerStore.loadIfPresent(
+                from: URL(fileURLWithPath: meeting.directory, isDirectory: true)
+            )
+            let speakerNames = Dictionary(
+                uniqueKeysWithValues: (registry?.speakers ?? []).map {
+                    ($0.id, $0.displayName)
+                }
+            )
 
             if format == .json {
                 CLIOutput.printData(try TranscriptStore.encode(transcript))
@@ -45,11 +53,24 @@ struct TranscriptCommand: ParsableCommand {
             }
 
             for (kind, segment) in segments {
-                let label = kind == .mic ? "Me" : "Them"
-                let marker = segment.warnings.contains(where: { $0.kind == .lowConfidence })
-                    ? " [low confidence]"
-                    : ""
+                let fallback = kind == .mic ? "me" : "them"
+                let speakerID = segment.speaker ?? fallback
+                let label = speakerNames[speakerID]
+                    ?? SpeakerStore.defaultDisplayName(for: speakerID)
+                var marker = ""
+                if segment.warnings.contains(where: {
+                    $0.kind == .lowConfidence || $0.kind == .speakerUncertain
+                }) {
+                    marker += " [low confidence]"
+                }
+                if segment.warnings.contains(where: { $0.kind == .speakerOverlap }) {
+                    marker += " [overlap]"
+                }
                 print("[\(timestamp(segment.startTime))] \(label): \(segment.text)\(marker)")
+            }
+
+            if transcript.warnings.contains(where: { $0.kind == .echoSuspected }) {
+                print("Warning: microphone track may contain duplicated system audio.")
             }
         } catch {
             CLIOutput.printError(error.localizedDescription)

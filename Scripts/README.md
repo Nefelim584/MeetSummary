@@ -55,8 +55,17 @@ swift run meet recordings show <meeting-id-or-prefix> [--json]
 
 # Transcribe with the local Parakeet v3 model:
 swift run meet transcribe <meeting-id-or-prefix> [--track mic|system|all] [--force] [--json]
+swift run meet transcribe <meeting-id-or-prefix> --diarize
+swift run meet transcribe <meeting-id-or-prefix> --one-to-one
 swift run meet transcript <meeting-id-or-prefix> [--format txt|json]
+
+# Diarize an existing transcript:
+swift run meet diarize <meeting-id-or-prefix> [--diarize-mic] [--one-to-one] [--json]
+swift run meet rename-speaker <meeting-id-or-prefix> spk_0 "Alice"
 ```
+
+Diarization modes, speaker IDs, overlap handling, and the Phase 3 gate checklist are in
+[`docs/diarization.md`](../docs/diarization.md).
 
 Transcription models live under `~/Library/Application Support/MeetSummary/Models`; track caches
 live under `~/Library/Application Support/MeetSummary/TranscriptionCache`. Parse/word/cache details
