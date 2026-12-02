@@ -4,8 +4,8 @@ Local meeting transcription and summary for macOS. Microphone and system audio a
 independent tracks, transcribed on-device, diarized, and summarized by a local LLM. No audio,
 transcript, or summary leaves the machine.
 
-Status: Phase 5 complete (local LLM summaries with map-reduce and validation; 100 tests green;
-user commit pending). The full phased plan lives in [`todo.md`](todo.md).
+Status: Phase 6 implemented (end-to-end SwiftUI app; app gate pending). The full phased plan lives
+in [`todo.md`](todo.md).
 
 ## Quick start
 
@@ -32,7 +32,7 @@ test gate.
 |---|---|
 | `Sources/MeetingCore` | Config, library, Markdown export, ASR/diarization, summaries, doctor, local LLM client |
 | `Sources/meet` | `meet` CLI (`list`, `show`, `export`, `delete`, `storage`, recording/transcription) |
-| `Apps/MeetingApp` | SwiftUI app (Doctor screen; meeting browser in Phase 6) |
+| `Apps/MeetingApp` | SwiftUI meeting browser, recording, processing queue, transcript/summary, settings |
 | `Tests/MeetingCoreTests` | Swift Testing unit tests |
 | `Scripts` | Developer documentation |
 | `Prompts` | Versioned LLM prompt templates |

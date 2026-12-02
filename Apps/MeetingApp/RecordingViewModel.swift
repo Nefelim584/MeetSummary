@@ -13,6 +13,7 @@ final class RecordingViewModel {
     private(set) var warningMessage: String?
     private(set) var lastMeeting: MeetingMetadata?
     private(set) var microphoneStatus = MicrophonePermission.current()
+    private(set) var systemAudioStatus = SystemAudioPermission.current()
 
     private let session: RecordingSession
     private var eventTask: Task<Void, Never>?
@@ -44,6 +45,7 @@ final class RecordingViewModel {
 
     func refreshPermissions() {
         microphoneStatus = MicrophonePermission.current()
+        systemAudioStatus = SystemAudioPermission.current()
     }
 
     func start() {
@@ -59,6 +61,7 @@ final class RecordingViewModel {
                 errorMessage = error.localizedDescription
             }
             microphoneStatus = MicrophonePermission.current()
+            systemAudioStatus = SystemAudioPermission.current()
         }
     }
 

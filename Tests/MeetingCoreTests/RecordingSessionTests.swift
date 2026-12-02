@@ -132,6 +132,34 @@ struct RecordingSessionTests {
         #expect(system.startCount == 0)
     }
 
+    @Test func deniedSystemAudioStopsBeforeCapture() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = makePaths(root: root)
+        let mic = MockCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let system = MockCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let session = makeSession(
+            paths: paths,
+            mic: mic,
+            system: system,
+            systemAudioPermission: .denied
+        )
+
+        do {
+            _ = try await session.start(title: "Denied")
+            Issue.record("expected permission error")
+        } catch let error as RecordingError {
+            if case .systemAudioPermissionDenied = error {
+                // expected
+            } else {
+                Issue.record("unexpected error: \(error)")
+            }
+        }
+        #expect(session.state == .failed)
+        #expect(mic.startCount == 0)
+        #expect(system.startCount == 0)
+    }
+
     @Test func captureStartFailureWritesFailedMetadata() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -190,7 +218,7 @@ struct RecordingSessionTests {
         system: MockCapture,
         availableDiskBytes: Int64 = 10_000_000_000,
         microphonePermission: MicrophoneAuthorization = .authorized,
-        systemAudioPermission: Bool = true
+        systemAudioPermission: SystemAudioAuthorization = .authorized
     ) -> RecordingSession {
         RecordingSession(
             paths: paths,

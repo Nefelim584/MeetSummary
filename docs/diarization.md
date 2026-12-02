@@ -64,6 +64,24 @@ If a significant fraction of microphone words also appears in the system transcr
 same time, the transcript gets an `echoSuspected` warning. Headphones remain required; the warning
 is a safety net, not echo cancellation.
 
+### Co-located participants (Phase 6 gate observation)
+
+A 4-person hybrid meeting with two participants in the same room exposed a capture limitation, not
+a diarization regression:
+
+- the room microphone records every local voice, but the mic track is labelled `me`; v1 does not
+  diarize local speakers;
+- the second local participant's microphone and speakers put the same speech into `system.wav`, so
+  the voice appears in both tracks;
+- the system track cannot tell the local participant's speaker playback from the remote voices;
+- the echo detector still fired: `transcript.json` contains `echoSuspected` with
+  `microphone track appears to contain duplicated system audio`.
+
+v1 rules: every participant in a shared room must use headphones, and one room microphone cannot
+separate local speakers. For in-person recordings with several people on one microphone, rerun
+diarization with `--diarize-mic`; the app does not expose that option yet. Do not treat the mic
+track as a single person when recording a room.
+
 ## Models
 
 `pyannote community-1` offline models are downloaded under
@@ -82,8 +100,10 @@ diarization starts.
 
 ## Gate result
 
-The user gate passed for the three scenarios; no threshold changes were required. Defaults are kept:
-overlap marker above 0.2, low-confidence speaker below 0.5, echo warning from 5 matching words.
+The Phase 3 user gate passed for the three scenarios; no threshold changes were required. Defaults
+are kept: overlap marker above 0.2, low-confidence speaker below 0.5, echo warning from 5 matching
+words. The first Phase 6 real meeting (4 participants, 2 co-located) confirmed the co-located
+limitation above; it was a capture-setup issue, not a threshold regression.
 
 ## Phase 3 gate checklist
 

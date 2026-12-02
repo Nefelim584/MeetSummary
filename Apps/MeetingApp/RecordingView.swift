@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RecordingView: View {
     @State private var model = AppModel.shared.recording
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -86,8 +87,21 @@ struct RecordingView: View {
             }
         }
 
+        if model.state == .finished || model.state == .failed {
+            Button(model.lastMeeting == nil ? "Close" : "Done — Open Meeting") {
+                dismiss()
+            }
+            .keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+        }
+
         if model.microphoneStatus == .denied || model.microphoneStatus == .restricted {
             Text("Microphone access is denied. Open Microphone Settings below.")
+                .font(.callout)
+                .foregroundStyle(.red)
+        }
+        if model.systemAudioStatus == .denied {
+            Text("System audio access is denied. Open System Audio Settings below.")
                 .font(.callout)
                 .foregroundStyle(.red)
         }

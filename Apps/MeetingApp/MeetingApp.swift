@@ -12,9 +12,18 @@ struct MeetingApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("MeetSummary", id: "main") {
             ContentView()
         }
-        .defaultSize(width: 780, height: 640)
+        .defaultSize(width: 1_100, height: 720)
+
+        MenuBarExtra("MeetSummary", systemImage: "waveform") {
+            MenuBarView()
+        }
+        .menuBarExtraStyle(.menu)
+
+        Settings {
+            SettingsView()
+        }
     }
 }

@@ -58,7 +58,7 @@ public final class RecordingSession: @unchecked Sendable {
     private let systemFactory: CaptureFactory
     private let availableDiskBytes: @Sendable (URL) -> Int64?
     private let requestMicrophonePermission: @Sendable () async -> MicrophoneAuthorization
-    private let requestSystemAudioPermission: @Sendable () -> Bool
+    private let requestSystemAudioPermission: @Sendable () async -> SystemAudioAuthorization
     private let controlQueue = DispatchQueue(
         label: "com.nefelim584.MeetSummary.recording-control",
         qos: .userInitiated
@@ -108,7 +108,7 @@ public final class RecordingSession: @unchecked Sendable {
                 await MicrophonePermission.request()
             },
             requestSystemAudioPermission: {
-                SystemAudioPermission.isGranted || SystemAudioPermission.request()
+                await SystemAudioPermission.request()
             }
         )
     }
@@ -119,7 +119,7 @@ public final class RecordingSession: @unchecked Sendable {
         systemFactory: @escaping CaptureFactory,
         availableDiskBytes: @escaping @Sendable (URL) -> Int64?,
         requestMicrophonePermission: @escaping @Sendable () async -> MicrophoneAuthorization,
-        requestSystemAudioPermission: @escaping @Sendable () -> Bool
+        requestSystemAudioPermission: @escaping @Sendable () async -> SystemAudioAuthorization
     ) {
         self.paths = paths
         self.micFactory = micFactory
@@ -144,7 +144,7 @@ public final class RecordingSession: @unchecked Sendable {
             guard await requestMicrophonePermission() == .authorized else {
                 throw RecordingError.microphonePermissionDenied
             }
-            guard requestSystemAudioPermission() else {
+            guard await requestSystemAudioPermission() != .denied else {
                 throw RecordingError.systemAudioPermissionDenied
             }
 

@@ -1,0 +1,52 @@
+import AppKit
+import MeetingCore
+import SwiftUI
+
+struct MenuBarView: View {
+    @State private var app = AppModel.shared
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(app.recording.isRecording ? "Stop Recording" : "Start Recording") {
+            if app.recording.isRecording {
+                app.recording.stop()
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    app.reloadMeetings()
+                    if let id = app.recording.lastMeeting?.id {
+                        app.selectedMeetingID = id
+                    }
+                }
+            } else {
+                app.recording.start()
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+        .keyboardShortcut("r", modifiers: [.command])
+
+        Divider()
+        Text("Recent meetings")
+        ForEach(app.meetings.prefix(5)) { meeting in
+            Button(meeting.title) {
+                app.selectedMeetingID = meeting.id
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+        if app.meetings.isEmpty {
+            Text("No meetings yet")
+        }
+
+        Divider()
+        Button("Open MeetSummary") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        SettingsLink {
+            Text("Settings…")
+        }
+        Divider()
+        Button("Quit MeetSummary") { NSApp.terminate(nil) }
+    }
+}

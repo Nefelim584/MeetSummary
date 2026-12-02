@@ -31,6 +31,7 @@ All commands are run from the repository root.
 | `make doctor` | `swift run meet doctor` |
 | `make version` | `swift run meet version` |
 | `make install-cli` | Build release CLI and install as `~/bin/meet` |
+| `make reset-permissions` | Reset TCC grants for MeetSummary after a signing-identity change |
 | `make clean` | Remove SwiftPM and Xcode build products |
 
 ## CLI
@@ -80,7 +81,8 @@ Diarization modes, speaker IDs, overlap handling, and the Phase 3 gate checklist
 [`docs/diarization.md`](../docs/diarization.md). Library schema, Markdown format, collision
 handling, and the Phase 4 gate checklist are in [`docs/library.md`](../docs/library.md).
 Summary schema, chunking, validation, and the Phase 5 gates are in
-[`docs/summarization.md`](../docs/summarization.md).
+[`docs/summarization.md`](../docs/summarization.md). The app shell, onboarding, processing queue,
+transcript/summary UI, and Phase 6 gate are in [`docs/app.md`](../docs/app.md).
 
 Transcription models live under `~/Library/Application Support/MeetSummary/Models`; track caches
 live under `~/Library/Application Support/MeetSummary/TranscriptionCache`. Parse/word/cache details
@@ -95,6 +97,22 @@ MEETSUM_RUN_SAY_INTEGRATION=1 swift test
 
 `doctor` exits non-zero only when a check fails; warnings (for example an LLM server that is not
 running yet) do not fail the command.
+
+## App signing and permissions
+
+The app is ad-hoc signed for local development, but `make app` re-signs the finished bundle with
+`Scripts/MeetingApp.requirements` so the designated requirement is the bundle ID instead of a
+per-build `cdhash`. This keeps TCC grants across rebuilds. Build through `make app` rather than a
+bare Xcode Run when testing permissions. If permissions were granted before this requirement was
+introduced, reset them once:
+
+```bash
+make reset-permissions
+```
+
+Relaunch the app, then approve Microphone and System Audio Recording. If a grant still looks enabled
+in System Settings but the app reports denied, reset that service and re-approve; TCC keeps the old
+code requirement until it is reset.
 
 ## Environment overrides
 

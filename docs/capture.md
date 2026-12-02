@@ -53,11 +53,34 @@ permission instead of silently switching capture paths.
 
 ## Permissions
 
-- Microphone: System Settings → Privacy & Security → Microphone.
-- System audio: System Settings → Privacy & Security → Screen & System Audio Recording.
+- Microphone: `kTCCServiceMicrophone`, System Settings → Privacy & Security → Microphone.
+  Checked through `AVCaptureDevice.authorizationStatus(for: .audio)`.
+- System audio: `kTCCServiceAudioCapture`, shown in the same System Settings pane under
+  Screen & System Audio Recording. This is **not** Screen Recording; `CGPreflightScreenCaptureAccess`
+  does not reflect it. macOS has no public preflight or request API, so the app reads and requests
+  `kTCCServiceAudioCapture` through the private TCC SPI; if that SPI is unavailable, recording
+  proceeds and macOS prompts when the first aggregate-device IOProc is created.
 - `NSMicrophoneUsageDescription` and `NSAudioCaptureUsageDescription` are in the app Info.plist.
-- The app requests both permissions before creating capture objects and shows deep links on the
-  recording screen and the Doctor screen.
+- The app shows deep links on the recording screen, onboarding, and the Doctor screen.
+
+### Ad-hoc signing and TCC
+
+TCC pins a grant to the app's designated requirement. An ad-hoc signature normally embeds the
+build's `cdhash`, so every rebuild invalidates Microphone and System Audio Recording grants even
+though the System Settings toggle still looks enabled. TCC logs show this as
+`Failed to match existing code requirement`.
+
+`make app` therefore re-signs the finished bundle with `Scripts/MeetingApp.requirements`, which
+fixes the designated requirement to `identifier "com.nefelim584.MeetSummary"` and keeps grants
+across rebuilds. Build through `make app`, not a bare Xcode Run, when testing permissions. After
+switching to this requirement once, reset stale grants and re-approve:
+
+```bash
+make reset-permissions
+```
+
+Then relaunch the app and grant Microphone and System Audio Recording. Do not use
+`CGPreflightScreenCaptureAccess` for system audio; it checks a different service.
 
 ## Interruptions and termination
 
@@ -74,6 +97,9 @@ permission instead of silently switching capture paths.
 - WAV data is limited to the 4 GB RIFF size; longer sessions must be split in a later phase.
 - The system track must negotiate 48 kHz; otherwise capture fails explicitly.
 - Headphones are required for the v1 quality gate to avoid echo and duplicate system audio.
+- The microphone track is assumed to be one speaker (`me`). A shared-room microphone records every
+  local voice without separating them; use headphones per participant and `--diarize-mic` for
+  several people on one mic (not exposed in the app yet). See `docs/diarization.md`.
 - No transcript text is written to logs.
 
 ## Manual test checklist (Phase 1 gate)
