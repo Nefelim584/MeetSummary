@@ -9,6 +9,7 @@
 ![Local-first](https://img.shields.io/badge/local--first-100%25-6C5CE7?style=for-the-badge)
 ![Swift Testing](https://img.shields.io/badge/tests-Swift%20Testing-2ED573?style=for-the-badge)
 ![Notion](https://img.shields.io/badge/Notion-opt--in-000000?style=for-the-badge&logo=notion&logoColor=white)
+![License](https://img.shields.io/github/license/Nefelim584/MeetSummary?style=for-the-badge&logo=apache&logoColor=white)
 
 **Record a meeting. Get a transcript, speakers, decisions, and action items — without sending audio to a cloud.**
 
@@ -237,6 +238,11 @@ MEETSUM_RUN_LIVE_INTEGRATION=1 swift test     # live caption pipeline with Parak
 Known limits: co-located speakers need headphones; live captions are provisional and pause under
 Low Power Mode/thermal pressure; Notion export requires an integration token; there is no AEC or
 true streaming ASR yet. Release details are in [docs/release.md](docs/release.md).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+Third-party dependencies keep their own licenses.
 
 ---
 
