@@ -4,8 +4,8 @@ Local meeting transcription and summary for macOS. Microphone and system audio a
 independent tracks, transcribed on-device, diarized, and summarized by a local LLM. No audio,
 transcript, or summary leaves the machine.
 
-Status: Phase 5 gate 1 passed (real-meeting summary accepted; long-meeting gate pending).
-The full phased plan lives in [`todo.md`](todo.md).
+Status: Phase 5 complete (local LLM summaries with map-reduce and validation; 100 tests green;
+user commit pending). The full phased plan lives in [`todo.md`](todo.md).
 
 ## Quick start
 

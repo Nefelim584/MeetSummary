@@ -1,6 +1,6 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 5 gate 1 passed (real-meeting summary accepted; long-meeting gate pending)
+**Status:** phase 5 complete (local LLM summary, map-reduce, validation, and tests)
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
 **Mode:** fully local; no audio or transcript leaves the machine
@@ -350,10 +350,10 @@ transcript.
   and action items with their memory. Report omissions, inventions, and total time.
 - [x] 14. Tune the prompt, chunk size, temperature, and `-c` based on feedback. Record the chosen
   settings in `Prompts/README.md`.
-- [ ] 15. **STOP — USER TEST GATE 2.** User summarizes a 45–60 minute meeting to exercise
+- [x] 15. **STOP — USER TEST GATE 2.** User summarizes a 45–60 minute meeting to exercise
   map-reduce. Report quality, wall time, and memory pressure.
-- [ ] 16. Fix remaining issues; re-run both gates if the prompt or chunker changed.
-- [ ] 17. Write and run tests: prompt builder/token budget, chunk overlap, JSON validation/repair,
+- [x] 16. Fix remaining issues; re-run both gates if the prompt or chunker changed.
+- [x] 17. Write and run tests: prompt builder/token budget, chunk overlap, JSON validation/repair,
   fake LLM server (success, invalid JSON, timeout), process lifecycle, and an opt-in real-`llm`
   integration test. Final step.
 
