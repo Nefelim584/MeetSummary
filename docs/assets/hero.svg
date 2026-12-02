@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="title desc">
+  <title id="title">MeetSummary</title>
+  <desc id="desc">Local meeting transcription, diarization, and summaries for macOS.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1020"/>
+      <stop offset="1" stop-color="#141B33"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6C5CE7"/>
+      <stop offset="1" stop-color="#00B8D9"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.8" cy="0.1" r="0.8">
+      <stop offset="0" stop-color="#6C5CE7" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#6C5CE7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.1" cy="1" r="0.7">
+      <stop offset="0" stop-color="#00B8D9" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#00B8D9" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="18" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="340" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="340" rx="28" fill="url(#glow)"/>
+  <rect width="1200" height="340" rx="28" fill="url(#glow2)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="64" y="64" width="76" height="76" rx="22" fill="url(#accent)"/>
+    <path d="M86 102h4l6 20 8-34 9 44 8-30 5 18 4-10h8" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <text x="164" y="112" fill="#FFFFFF" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="42" font-weight="700" letter-spacing="-1">MeetSummary</text>
+  <text x="164" y="146" fill="#A8B3CF" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">Local meeting transcription, diarization, and summaries for macOS.</text>
+
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600">
+    <rect x="64" y="188" width="150" height="34" rx="17" fill="#6C5CE7" fill-opacity="0.16" stroke="#6C5CE7" stroke-opacity="0.35"/>
+    <text x="88" y="210" fill="#C9C3FF">On-device ASR</text>
+
+    <rect x="226" y="188" width="132" height="34" rx="17" fill="#00B8D9" fill-opacity="0.14" stroke="#00B8D9" stroke-opacity="0.32"/>
+    <text x="250" y="210" fill="#9FE8F5">Local LLM</text>
+
+    <rect x="370" y="188" width="158" height="34" rx="17" fill="#2ED573" fill-opacity="0.13" stroke="#2ED573" stroke-opacity="0.32"/>
+    <text x="394" y="210" fill="#B8F5CE">Two-track capture</text>
+
+    <rect x="540" y="188" width="180" height="34" rx="17" fill="#FFB84D" fill-opacity="0.13" stroke="#FFB84D" stroke-opacity="0.32"/>
+    <text x="564" y="210" fill="#FFDCA8">Live captions</text>
+
+    <rect x="732" y="188" width="130" height="34" rx="17" fill="#A55EEA" fill-opacity="0.14" stroke="#A55EEA" stroke-opacity="0.32"/>
+    <text x="756" y="210" fill="#DCC4FF">Obsidian</text>
+
+    <rect x="874" y="188" width="118" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.16"/>
+    <text x="898" y="210" fill="#D8DEF0">Notion</text>
+  </g>
+
+  <g opacity="0.85">
+    <rect x="64" y="254" width="1072" height="1" fill="#FFFFFF" fill-opacity="0.08"/>
+    <text x="64" y="292" fill="#7E8AA8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14">macOS 15+ · Swift 6 · Parakeet TDT 0.6B · pyannote community-1 · Qwen3.5 4B</text>
+    <text x="1136" y="292" text-anchor="end" fill="#7E8AA8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14">audio never leaves the Mac unless you export to Notion</text>
+  </g>
+</svg>

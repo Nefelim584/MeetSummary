@@ -212,21 +212,4 @@ MEETSUM_RUN_SAY_INTEGRATION=1 swift test      # offline ASR with say-generated a
 MEETSUM_RUN_LIVE_INTEGRATION=1 swift test     # live caption pipeline with Parakeet
 ```
 
-## Status
 
-| Phase | Scope | State |
-|---|---|---|
-| 0–5 | Bootstrap, capture, ASR, diarization, library, summaries | Complete |
-| 6 | Full SwiftUI app, permissions, queue, library, transcript/summary UI | Complete |
-| 7 | Optional live captions (sliding-window Parakeet) | Complete; detailed real-call metrics pending |
-| Post-7 | Notion connector, audio deletion, colorful UI refresh, README | Complete; live Notion token test pending |
-| 8 | Signed/notarized release, clean-install test | Next |
-
-Known limits: co-located speakers need headphones; live captions are provisional; Notion export
-requires an integration token; there is no AEC or true streaming ASR yet.
-
----
-
-<div align="center">
-  <sub>Built for a 16 GB Apple silicon Mac. Audio stays home.</sub>
-</div>
