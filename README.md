@@ -1,44 +1,232 @@
-# MeetSummary
+<div align="center">
 
-Local meeting transcription and summary for macOS. Microphone and system audio are captured as two
-independent tracks, transcribed on-device, diarized, and summarized by a local LLM. No audio,
-transcript, or summary leaves the machine.
+<img src="docs/assets/hero.svg" alt="MeetSummary — local meeting transcription, diarization, and summaries for macOS" width="100%">
 
-Status: Phase 6 implemented (end-to-end SwiftUI app; app gate pending). The full phased plan lives
-in [`todo.md`](todo.md).
+<br><br>
+
+![macOS 15+](https://img.shields.io/badge/macOS-15%2B-000000?style=for-the-badge&logo=apple&logoColor=white)
+![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=for-the-badge&logo=swift&logoColor=white)
+![Local-first](https://img.shields.io/badge/local--first-100%25-6C5CE7?style=for-the-badge)
+![Swift Testing](https://img.shields.io/badge/tests-Swift%20Testing-2ED573?style=for-the-badge)
+![Notion](https://img.shields.io/badge/Notion-opt--in-000000?style=for-the-badge&logo=notion&logoColor=white)
+
+**Record a meeting. Get a transcript, speakers, decisions, and action items — without sending audio to a cloud.**
+
+</div>
+
+---
+
+## What MeetSummary is
+
+MeetSummary is a native macOS app and CLI for local meeting intelligence. It captures the
+microphone and system audio as **two independent tracks**, transcribes them on-device with
+**Parakeet TDT 0.6B**, separates remote speakers with **pyannote community-1**, and writes a
+structured summary with a **local Qwen 4B** model through `llama.cpp`.
+
+The result is a normal Markdown note in your Obsidian vault, a browsable local meeting library,
+and an optional Notion handoff. There is no account, no telemetry, and no cloud ASR.
+
+> **Privacy model:** the core pipeline is local. Model downloads and the opt-in Notion export are
+> the only network paths. Notion uploads text — never audio — and is off by default.
+
+## Why it feels different
+
+| | MeetSummary | Typical meeting recorder |
+|---|---|---|
+| Audio path | Two tracks, never mixed | One mixed stream |
+| ASR | Parakeet 0.6B on Apple silicon / ANE | Cloud API |
+| Diarization | pyannote community-1, local CoreML | Cloud |
+| Summary | Local Qwen 4B via `llama.cpp` | Cloud LLM |
+| Storage | Your Mac + your Obsidian vault | Vendor account |
+| Live captions | Optional sliding-window ASR | Usually cloud |
+| Export | Markdown, Obsidian, Notion (opt-in) | Vendor lock-in |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Capture["Capture (local)"]
+        MIC["Microphone<br/>48 kHz mono"]
+        SYS["System audio tap<br/>48 kHz stereo"]
+    end
+
+    subgraph Core["On-device pipeline"]
+        REC["RecordingSession<br/>state machine + WAV"]
+        ASR["Parakeet TDT 0.6B<br/>CoreML / ANE"]
+        DIAR["pyannote community-1<br/>CoreML"]
+        LLM["Qwen3.5 4B<br/>llama.cpp via llm"]
+        LIB["Meeting library<br/>SQLite + artifacts"]
+    end
+
+    subgraph Output["Output"]
+        MD["Markdown / Obsidian"]
+        LIVE["Live captions<br/>provisional"]
+        NOTION["Notion export<br/>opt-in cloud"]
+    end
+
+    MIC --> REC
+    SYS --> REC
+    REC --> ASR
+    ASR --> DIAR
+    DIAR --> LLM
+    LLM --> LIB
+    LIB --> MD
+    REC -. sliding windows .-> LIVE
+    LLM -. explicit token .-> NOTION
+```
+
+The two tracks are deliberate. The microphone is **Me**, the system track is **Them**. For a
+two-person remote call, speaker separation is free; for group calls, the diarizer labels the system
+track. No clock-drift alignment between a microphone and the output device is required.
+
+### Memory strategy
+
+```mermaid
+flowchart LR
+    A["ASR loaded"] -->|unload| B["Diarization loaded"]
+    B -->|unload| C["LLM loaded"]
+    C -->|stop server| D["Idle"]
+```
+
+Models are loaded sequentially on a 16 GB machine. Live captions reuse the ASR model and unload it
+before the offline pass starts.
+
+## Live captions
+
+Optional, opt-in, and explicitly provisional: the live window shows a rolling Parakeet transcript
+while recording; the offline pass remains the source of truth.
+
+```mermaid
+sequenceDiagram
+    participant Capture
+    participant Buffer as Ring buffer
+    participant ASR as Parakeet
+    participant UI as Live window
+    Capture->>Buffer: 48 kHz frames
+    Buffer->>ASR: 3 s window / 0.5 s overlap
+    ASR-->>UI: volatile + final segments
+    Note over Capture,UI: On Stop, live ASR unloads; offline transcription runs again.
+```
+
+Enable it in **Settings → Live captions**. Design details and limits are in
+[`docs/live-captions.md`](docs/live-captions.md).
+
+## Privacy model
+
+| Path | Where it goes | Default |
+|---|---|---|
+| Microphone / system audio | Local disk only | Always |
+| ASR, diarization, summary | Local CPU / ANE / GPU | Always |
+| Model download | Model host → `~/Library/Application Support` | First use |
+| Obsidian export | Local vault folder | On demand |
+| Notion export | `api.notion.com` (text: title, summary, transcript) | Off; explicit token + toggle |
+
+There is no analytics, no crash upload, and no cloud fallback. Logs redact transcript text.
 
 ## Quick start
 
 ```bash
-make build          # swift build
-make doctor         # run prerequisite checks
-make app            # generate and build the SwiftUI app
-make install-cli    # optional: build release CLI and install as ~/bin/meet
+# 1. Build and check the machine
+make build
+make doctor
+
+# 2. Build and launch the app
+make app
+open .build/DerivedData/Build/Products/Debug/MeetSummary.app
+
+# 3. Optional: install the CLI as ~/bin/meet
+make install-cli
 ```
 
-Xcode must be installed and selected:
+The app asks for **Microphone** and **System Audio Recording** the first time you record. Use
+headphones for the cleanest two-track capture; shared-room speakers bleed across tracks.
 
-```bash
-sudo xcode-select -s /Applications/Xcode.app
-sudo xcodebuild -license accept
-```
+> Development builds are ad-hoc signed. `make app` re-signs them with a stable designated
+> requirement so TCC grants survive rebuilds. If permissions were granted before that change, run
+> `make reset-permissions` and re-approve once.
 
-See [`Scripts/README.md`](Scripts/README.md) for targets, environment overrides, and the Phase 0
-test gate.
+## Notion connector
 
-## Layout
+The Notion desktop app does **not** expose a local API. MeetSummary supports two paths:
+
+| Mode | What happens | Needs |
+|---|---|---|
+| **Copy & Open in Notion** | Copies the Markdown note and opens Notion; you paste | Nothing |
+| **Notion API export** | Creates a page under a parent page with summary, action items, and transcript | Integration token + parent page ID |
+
+For API export: create an integration at `notion.so/my-integrations`, share the parent page with
+it, then paste the parent page ID and token in **Settings → Notion**. Enable
+**Allow Notion cloud export** and use **Export to Notion…** from the meeting menu.
+
+Setup, block mapping, rate limits, and privacy notes are in [`docs/notion.md`](docs/notion.md).
+
+## Features
+
+- Two-track WAV capture with host-time alignment and a recording state machine.
+- Local Parakeet ASR with word timestamps, VAD chunking, and a transcript cache.
+- pyannote diarization, stable speaker registry, inline rename, and echo detection.
+- Local Qwen summary with decisions, action items, open questions, and timestamps.
+- Meeting library, transcript search, timestamp click-to-play, and Markdown/Obsidian export.
+- Optional live captions window with `Me`/`Them` labels and RTF/latency metrics.
+- Opt-in audio deletion after transcription/diarization, or after export.
+- Notion cloud export plus a clipboard-first local handoff.
+- A colorful native SwiftUI shell with menu-bar recording and a diagnostics screen.
+
+## Repository map
 
 | Path | Purpose |
 |---|---|
-| `Sources/MeetingCore` | Config, library, Markdown export, ASR/diarization, summaries, doctor, local LLM client |
-| `Sources/meet` | `meet` CLI (`list`, `show`, `export`, `delete`, `storage`, recording/transcription) |
-| `Apps/MeetingApp` | SwiftUI meeting browser, recording, processing queue, transcript/summary, settings |
-| `Tests/MeetingCoreTests` | Swift Testing unit tests |
-| `Scripts` | Developer documentation |
-| `Prompts` | Versioned LLM prompt templates |
-| `Eval` | Python evaluation scaffold (kept separate from the app) |
+| `Sources/MeetingCore` | Capture, ASR, diarization, summaries, library, export, Notion |
+| `Sources/meet` | `meet` CLI (`recordings`, `transcribe`, `diarize`, `summarize`, `export`) |
+| `Apps/MeetingApp` | SwiftUI app, live captions, settings, onboarding, menu bar |
+| `Tests/MeetingCoreTests` | Swift Testing suites, including opt-in model tests |
+| `Prompts` | Versioned summary prompt templates |
+| `docs` | Capture, transcription, diarization, summary, library, Notion, live captions |
+| `Scripts` | Build/signing notes and the macOS designated requirement |
 
-## Privacy
+## Documentation
 
-Logs never contain transcript text by default. Recordings and models live outside the repository
-under `~/Library/Application Support/MeetSummary/` and `~/models/`.
+- [Capture](docs/capture.md) — two-track Core Audio / AVAudioEngine design, TCC, permissions.
+- [Transcription](docs/transcription.md) — Parakeet, VAD, chunking, cache, schema.
+- [Diarization](docs/diarization.md) — speaker assignment, overlap, echo, co-located limits.
+- [Summarization](docs/summarization.md) — chunking, prompts, validation, LLM lifecycle.
+- [Library](docs/library.md) — SQLite schema, Markdown, Obsidian export, deletion.
+- [Live captions](docs/live-captions.md) — sliding-window ASR, metrics, limits, gate.
+- [Notion](docs/notion.md) — integration token, parent page, block mapping, privacy.
+- [App shell](docs/app.md) — onboarding, queue, transcript/summary UI, settings.
+
+## Development
+
+```bash
+make test          # swift test (Swift Testing)
+make app           # XcodeGen + xcodebuild + stable re-sign
+make doctor        # machine / permissions / LLM checks
+make version       # version + paths
+make clean         # remove build products
+```
+
+The real-model integration tests are opt-in:
+
+```bash
+MEETSUM_RUN_SAY_INTEGRATION=1 swift test      # offline ASR with say-generated audio
+MEETSUM_RUN_LIVE_INTEGRATION=1 swift test     # live caption pipeline with Parakeet
+```
+
+## Status
+
+| Phase | Scope | State |
+|---|---|---|
+| 0–5 | Bootstrap, capture, ASR, diarization, library, summaries | Complete |
+| 6 | Full SwiftUI app, permissions, queue, library, transcript/summary UI | Complete |
+| 7 | Optional live captions (sliding-window Parakeet) | Complete; detailed real-call metrics pending |
+| Post-7 | Notion connector, audio deletion, colorful UI refresh, README | Complete; live Notion token test pending |
+| 8 | Signed/notarized release, clean-install test | Next |
+
+Known limits: co-located speakers need headphones; live captions are provisional; Notion export
+requires an integration token; there is no AEC or true streaming ASR yet.
+
+---
+
+<div align="center">
+  <sub>Built for a 16 GB Apple silicon Mac. Audio stays home.</sub>
+</div>
