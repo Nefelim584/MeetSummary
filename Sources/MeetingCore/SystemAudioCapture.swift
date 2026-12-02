@@ -5,6 +5,7 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
     private let url: URL
     private let levelHandler: @Sendable (Float) -> Void
     private let interruptionHandler: @Sendable (String) -> Void
+    private let samplesHandler: (@Sendable ([Float]) -> Void)?
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(
         label: "com.nefelim584.MeetSummary.system-audio",
@@ -56,11 +57,13 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
     init(
         url: URL,
         levelHandler: @escaping @Sendable (Float) -> Void,
-        interruptionHandler: @escaping @Sendable (String) -> Void
+        interruptionHandler: @escaping @Sendable (String) -> Void,
+        samplesHandler: (@Sendable ([Float]) -> Void)? = nil
     ) {
         self.url = url
         self.levelHandler = levelHandler
         self.interruptionHandler = interruptionHandler
+        self.samplesHandler = samplesHandler
     }
 
     func start() throws {
@@ -411,6 +414,14 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
         }
         levelHandler(level)
 
+        if let samplesHandler {
+            samplesHandler(Self.monoFloatSamples(
+                from: scratch,
+                frames: frames,
+                channels: channels
+            ))
+        }
+
         do {
             try scratch.withUnsafeBufferPointer { samples in
                 guard let address = samples.baseAddress else { return }
@@ -419,6 +430,27 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
         } catch {
             record(error: error)
         }
+    }
+
+    private static func monoFloatSamples(
+        from interleaved: [Int16],
+        frames: Int,
+        channels: Int
+    ) -> [Float] {
+        guard frames > 0, channels > 0 else { return [] }
+        var mono = [Float](repeating: 0, count: frames)
+        if channels == 1 {
+            for index in 0..<frames {
+                mono[index] = Float(interleaved[index]) / 32_768
+            }
+        } else {
+            for index in 0..<frames {
+                let left = Float(interleaved[index * channels]) / 32_768
+                let right = Float(interleaved[index * channels + 1]) / 32_768
+                mono[index] = (left + right) * 0.5
+            }
+        }
+        return mono
     }
 
     private func setFirstHostTimeIfNeeded(_ hostTime: UInt64) {

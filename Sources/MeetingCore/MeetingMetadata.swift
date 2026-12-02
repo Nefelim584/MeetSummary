@@ -69,6 +69,7 @@ public struct MeetingMetadata: Codable, Sendable, Equatable, Identifiable {
     public var directory: String
     public var tracks: [AudioTrackMetadata]
     public var error: String?
+    public var audioDeletedAt: Date?
 
     public init(
         schemaVersion: Int = MeetingMetadata.currentSchemaVersion,
@@ -82,7 +83,8 @@ public struct MeetingMetadata: Codable, Sendable, Equatable, Identifiable {
         durationSeconds: Double,
         directory: String,
         tracks: [AudioTrackMetadata],
-        error: String? = nil
+        error: String? = nil,
+        audioDeletedAt: Date? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -96,6 +98,11 @@ public struct MeetingMetadata: Codable, Sendable, Equatable, Identifiable {
         self.directory = directory
         self.tracks = tracks
         self.error = error
+        self.audioDeletedAt = audioDeletedAt
+    }
+
+    public var audioDeleted: Bool {
+        audioDeletedAt != nil
     }
 
     public func track(_ kind: TrackKind) -> AudioTrackMetadata? {

@@ -13,6 +13,7 @@ protocol AudioCapturing: AnyObject {
 struct CaptureCallbacks: Sendable {
     let level: @Sendable (Float) -> Void
     let interruption: @Sendable (String) -> Void
+    let samples: (@Sendable ([Float]) -> Void)?
 }
 
 typealias CaptureFactory = @Sendable (

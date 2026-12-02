@@ -7,9 +7,16 @@ meetings without sending data off the machine.
 
 - Sidebar: local meeting library, search, recording entry point, queue status.
 - Detail: Overview, Transcript, Summary tabs.
-- Toolbar: Process, Export, Copy Markdown, Settings, Open vault/logs.
-- Menu bar: Start/Stop Recording, recent meetings, Open MeetSummary, Settings.
+- Toolbar: Process, Export, Copy Markdown, Notion actions, Settings, Open vault/logs.
+- Menu bar: Start/Stop Recording, Live Captions, recent meetings, Open MeetSummary, Settings.
 - Selection is persisted in `UserDefaults`; the last selected meeting is restored on launch.
+
+## Live captions (Phase 7)
+
+Optional separate window (`Window` id `live-captions`) fed by sliding-window Parakeet during
+recording. `Me`/`Them` labels only, provisional text in secondary style, and RTF/latency/dropped
+metrics. Enable it in Settings → Live captions; the live engine unloads before offline processing.
+Design, limits, and the Phase 7 gate are in [`live-captions.md`](live-captions.md).
 
 ## Onboarding
 
@@ -47,6 +54,8 @@ was already running is attached to and not stopped.
 - Summary sections: summary, decisions, action-item checkboxes, open questions, warnings.
 - Copy Markdown, regenerate, and export to the configured vault.
 - Export reveals the file in Finder and honors the `delete audio after export` setting.
+- Notion: **Copy & Open in Notion** (clipboard handoff) or **Export to Notion…** (opt-in API
+  upload with token + parent page). See [`notion.md`](notion.md).
 
 ## Settings
 
@@ -54,14 +63,20 @@ was already running is attached to and not stopped.
 - LLM port, context, automatic start, health check.
 - ASR engine and language hint (Parakeet currently auto-detects; the hint is stored for a future
   engine).
+- Delete audio after transcription + diarization: removes `mic.wav`/`system.wav` once both audio
+  stages finish; transcript/summary/notes remain. Off by default and irreversible.
 - Delete-audio-after-export privacy option (off by default).
-- Diagnostics: Doctor, onboarding, logs.
+- Notion: cloud-export toggle, parent page ID, integration token in Keychain, clipboard handoff.
+- Diagnostics: Doctor, onboarding, version/build, zipped log export, a redacted diagnostics
+  bundle (metadata + settings + logs), and settings JSON export/import. The settings and
+  diagnostics exports exclude the Notion token and transcript text.
 
 ## Error handling
 
 Inline recording errors, queue failure with retry, LLM-unavailable guidance, vault/disk errors,
-permission deep links, and a general alert. Corrupt/missing meeting files are reported in the detail
-pane instead of crashing.
+permission deep links, Notion HTTP/auth errors, and a general alert. Corrupt/missing meeting files
+are reported in the detail pane instead of crashing; deleted audio shows as `missing` and playback
+reports that no track is available.
 
 ## Accessibility and localization
 
@@ -72,7 +87,9 @@ in `Apps/MeetingApp/en.lproj` and `ru.lproj`.
 ## Known limitations
 
 - Click-to-play uses one available track at the requested meeting timestamp; it does not mix mic and
-  system tracks.
+  system tracks. Deleted audio disables playback.
+- Notion cloud export is the only meeting-text network path; it is opt-in.
+- Co-located speakers and open speakers still bleed across tracks; see [`diarization.md`](diarization.md).
 - Language hint is not yet consumed by Parakeet.
 - Model downloads are explicit in onboarding or automatic on first ASR/diarization use; there is no
   resumable download UI beyond the underlying FluidAudio downloader.

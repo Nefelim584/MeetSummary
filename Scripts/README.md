@@ -31,6 +31,9 @@ All commands are run from the repository root.
 | `make doctor` | `swift run meet doctor` |
 | `make version` | `swift run meet version` |
 | `make install-cli` | Build release CLI and install as `~/bin/meet` |
+| `make release` | Build a Release DMG/zip; signs/notarizes when credentials exist |
+| `make verify-release` | Mount a DMG or app, check version/icon/signature/Gatekeeper |
+| `make smoke-release` | Launch the Release app briefly and verify it stays running |
 | `make reset-permissions` | Reset TCC grants for MeetSummary after a signing-identity change |
 | `make clean` | Remove SwiftPM and Xcode build products |
 
@@ -60,6 +63,10 @@ swift run meet show <meeting-id-or-prefix> [--json]
 swift run meet export <meeting-id-or-prefix> [--output PATH] [--delete-audio] [--no-reveal] [--json]
 swift run meet delete <meeting-id-or-prefix> --yes [--keep-files] [--delete-export]
 swift run meet storage [--json]
+
+# Backup and restore meeting data (quit the app before restoring):
+swift run meet backup --output ~/Desktop/MeetSummary-backup.tar.gz
+swift run meet restore ~/Desktop/MeetSummary-backup.tar.gz --yes
 
 # Local summary:
 swift run meet summarize <meeting-id-or-prefix> [--force] [--dry-run]

@@ -16,6 +16,7 @@ struct DoctorTests {
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
         let modelFile = models.appendingPathComponent("model.gguf")
         try Data("model".utf8).write(to: modelFile)
+        try makeModelFixtures(in: models)
 
         let vault = root.appendingPathComponent("vault", isDirectory: true)
         try FileManager.default.createDirectory(
@@ -170,6 +171,41 @@ struct DoctorTests {
                 )
             }
         }
+    }
+
+    private func makeModelFixtures(in models: URL) throws {
+        let parakeet = models.appendingPathComponent(
+            "parakeet-tdt-0.6b-v3-coreml",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: parakeet, withIntermediateDirectories: true)
+        for name in [
+            "Encoder.mlmodelc",
+            "Decoder.mlmodelc",
+            "JointDecision.mlmodelc",
+            "Preprocessor.mlmodelc",
+            "parakeet_vocab.json",
+        ] {
+            try Data().write(to: parakeet.appendingPathComponent(name))
+        }
+
+        let diarization = models.appendingPathComponent(
+            "speaker-diarization-coreml",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(
+            at: diarization,
+            withIntermediateDirectories: true
+        )
+        for name in ["Segmentation.mlmodelc", "Embedding.mlmodelc", "PldaRho.mlmodelc", "FBank.mlmodelc"] {
+            try Data().write(to: diarization.appendingPathComponent(name))
+        }
+
+        let vad = models.appendingPathComponent("silero-vad-coreml", isDirectory: true)
+        try FileManager.default.createDirectory(at: vad, withIntermediateDirectories: true)
+        try Data().write(
+            to: vad.appendingPathComponent("silero-vad-unified-256ms-v6.0.0.mlmodelc")
+        )
     }
 
     private func makeTempDirectory() throws -> URL {

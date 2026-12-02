@@ -1,0 +1,579 @@
+import AVFoundation
+import FluidAudio
+import Foundation
+
+public struct LiveCaptionDependencies: Sendable {
+    public var makeEngine: @Sendable () async throws -> any ASREngine
+    public var resample: @Sendable ([Float], Double, Int) throws -> [Float]
+    public var pauseReason: @Sendable () -> String?
+
+    public init(
+        makeEngine: @escaping @Sendable () async throws -> any ASREngine,
+        resample: @escaping @Sendable ([Float], Double, Int) throws -> [Float],
+        pauseReason: @escaping @Sendable () -> String? = { nil }
+    ) {
+        self.makeEngine = makeEngine
+        self.resample = resample
+        self.pauseReason = pauseReason
+    }
+
+    public static func live(paths: Paths) -> LiveCaptionDependencies {
+        let modelDirectory = paths.models.appendingPathComponent(
+            ASRModelInfo.modelFolderName,
+            isDirectory: true
+        )
+        return LiveCaptionDependencies(
+            makeEngine: {
+                ParakeetUltraEngine(modelDirectory: modelDirectory)
+            },
+            resample: { samples, sourceRate, targetRate in
+                try LiveCaptionResampler.resample(
+                    samples,
+                    sourceRate: sourceRate,
+                    targetRate: targetRate
+                )
+            },
+            pauseReason: {
+                if ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    return "Low Power Mode"
+                }
+                switch ProcessInfo.processInfo.thermalState {
+                case .serious, .critical:
+                    return "thermal pressure"
+                default:
+                    return nil
+                }
+            }
+        )
+    }
+}
+
+/// Near-live captions over sliding windows. The service owns the ASR engine
+/// only while recording; the offline pass remains the source of truth.
+public final class LiveCaptionService: @unchecked Sendable {
+    public let events: AsyncStream<LiveCaptionEvent>
+
+    private let eventContinuation: AsyncStream<LiveCaptionEvent>.Continuation
+    private let wakeStream: AsyncStream<Void>
+    private let wakeContinuation: AsyncStream<Void>.Continuation
+    private let config: LiveCaptionConfig
+    private let dependencies: LiveCaptionDependencies
+    private let lock = NSLock()
+
+    private var buffers: [TrackKind: LiveAudioBuffer]
+    private var pending: [TrackKind: LiveCaptionSegment] = [:]
+    private var finalizedText: [TrackKind: String] = [:]
+    private var engine: (any ASREngine)?
+    private var runTask: Task<Void, Never>?
+    private var status: LiveCaptionStatus = .disabled
+    private var metrics: LiveCaptionMetrics = .zero
+    private var running = false
+    private var stopRequested = false
+    private var warnedSampleRate = false
+
+    public init(
+        dependencies: LiveCaptionDependencies,
+        config: LiveCaptionConfig = LiveCaptionConfig()
+    ) {
+        self.dependencies = dependencies
+        self.config = config
+
+        var eventContinuation: AsyncStream<LiveCaptionEvent>.Continuation!
+        self.events = AsyncStream(bufferingPolicy: .bufferingNewest(256)) {
+            eventContinuation = $0
+        }
+        self.eventContinuation = eventContinuation
+
+        var wakeContinuation: AsyncStream<Void>.Continuation!
+        self.wakeStream = AsyncStream(bufferingPolicy: .bufferingNewest(1)) {
+            wakeContinuation = $0
+        }
+        self.wakeContinuation = wakeContinuation
+
+        self.buffers = Dictionary(uniqueKeysWithValues: TrackKind.allCases.map {
+            ($0, LiveAudioBuffer(
+                sampleRate: config.sourceSampleRate,
+                maxSamples: config.maxBufferSamples
+            ))
+        })
+    }
+
+    deinit {
+        eventContinuation.finish()
+        wakeContinuation.finish()
+    }
+
+    public var currentStatus: LiveCaptionStatus {
+        lock.withLock { status }
+    }
+
+    public var currentMetrics: LiveCaptionMetrics {
+        lock.withLock { metrics }
+    }
+
+    public func start() async {
+        let alreadyRunning = lock.withLock { () -> Bool in
+            guard !running else { return true }
+            running = true
+            stopRequested = false
+            status = .loading("Loading live ASR…")
+            metrics = .zero
+            pending.removeAll()
+            finalizedText.removeAll()
+            for track in TrackKind.allCases {
+                buffers[track]?.removeAll()
+            }
+            return false
+        }
+        guard !alreadyRunning else { return }
+
+        emit(.status(.loading("Loading live ASR…")))
+        emit(.metrics(.zero))
+
+        do {
+            let engine = try await dependencies.makeEngine()
+            try await engine.loadModels { [weak self] message in
+                self?.updateLoadingStatus(message)
+            }
+
+            let shouldStop = lock.withLock { () -> Bool in
+                let stop = stopRequested || !running
+                if !stop {
+                    self.engine = engine
+                    status = .listening
+                }
+                return stop
+            }
+
+            if shouldStop {
+                await engine.unload()
+                lock.withLock { status = .stopped }
+                emit(.status(.stopped))
+                return
+            }
+
+            emit(.status(.listening))
+            startRunLoop()
+        } catch {
+            lock.withLock {
+                running = false
+                status = .failed(error.localizedDescription)
+            }
+            emit(.warning("Live captions unavailable: \(error.localizedDescription)"))
+            emit(.status(.failed(error.localizedDescription)))
+        }
+    }
+
+    public func stop() async {
+        let result = lock.withLock { () -> (didStop: Bool, task: Task<Void, Never>?) in
+            guard running else { return (false, nil) }
+            running = false
+            stopRequested = true
+            let task = runTask
+            runTask = nil
+            return (true, task)
+        }
+        guard result.didStop else { return }
+
+        wakeContinuation.yield(())
+        result.task?.cancel()
+        await result.task?.value
+
+        for track in TrackKind.allCases {
+            finalizePending(track: track)
+        }
+
+        let state = lock.withLock { () -> ((any ASREngine)?, LiveCaptionMetrics) in
+            let engine = self.engine
+            self.engine = nil
+            status = .stopped
+            metrics.bufferedSeconds = 0
+            return (engine, metrics)
+        }
+
+        await state.0?.unload()
+        emit(.status(.stopped))
+        emit(.metrics(state.1))
+    }
+
+    /// Called from capture callbacks. The bounded buffer and the window loop
+    /// provide backpressure; slow ASR drops the oldest audio.
+    public func enqueue(track: TrackKind, samples: [Float], sampleRate: Double) {
+        guard !samples.isEmpty else { return }
+
+        let outcome = lock.withLock { () -> EnqueueOutcome in
+            guard running else { return .ignored }
+            guard abs(sampleRate - config.sourceSampleRate) < 1 else {
+                let warn = !warnedSampleRate
+                warnedSampleRate = true
+                return .rateMismatch(warn: warn)
+            }
+
+            var dropped = 0
+            if var buffer = buffers[track] {
+                dropped = buffer.append(samples)
+                buffers[track] = buffer
+            }
+            if dropped > 0 {
+                metrics.droppedSamples += dropped
+                metrics.chunksDropped += 1
+            }
+            let ready = (buffers[track]?.count ?? 0) >= config.windowSamples
+            return .enqueued(dropped: dropped, ready: ready)
+        }
+
+        switch outcome {
+        case .ignored:
+            return
+        case .rateMismatch(let warn):
+            if warn {
+                emit(.warning(
+                    "Live captions expected \(Int(config.sourceSampleRate)) Hz, "
+                        + "got \(Int(sampleRate)) Hz"
+                ))
+            }
+        case .enqueued(let dropped, let ready):
+            if dropped > 0 {
+                emitMetrics()
+            }
+            if ready {
+                wakeContinuation.yield(())
+            }
+        }
+    }
+
+    // MARK: - Run loop
+
+    private enum EnqueueOutcome {
+        case ignored
+        case rateMismatch(warn: Bool)
+        case enqueued(dropped: Int, ready: Bool)
+    }
+
+    private struct Job {
+        let track: TrackKind
+        let samples: [Float]
+        let startTime: TimeInterval
+        let endTime: TimeInterval
+        let windowSamples: Int
+    }
+
+    private func startRunLoop() {
+        let existing = lock.withLock { runTask }
+        guard existing == nil else { return }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runLoop()
+        }
+
+        let shouldCancel = lock.withLock { () -> Bool in
+            guard runTask == nil, running, !stopRequested else { return true }
+            runTask = task
+            return false
+        }
+        if shouldCancel {
+            task.cancel()
+        }
+    }
+
+    private func runLoop() async {
+        var iterator = wakeStream.makeAsyncIterator()
+
+        while !Task.isCancelled {
+            if let reason = dependencies.pauseReason() {
+                setStatus(.paused(reason))
+                _ = await iterator.next()
+                continue
+            }
+            if case .paused = currentStatus {
+                setStatus(.listening)
+            }
+
+            if let job = nextJob() {
+                await process(job)
+            } else {
+                _ = await iterator.next()
+            }
+        }
+    }
+
+    private func nextJob() -> Job? {
+        lock.withLock { () -> Job? in
+            var bestTrack: TrackKind?
+            var bestStart = Double.infinity
+            for track in TrackKind.allCases {
+                guard let buffer = buffers[track], buffer.count >= config.windowSamples else {
+                    continue
+                }
+                if buffer.startTime < bestStart {
+                    bestStart = buffer.startTime
+                    bestTrack = track
+                }
+            }
+
+            guard
+                let track = bestTrack,
+                let buffer = buffers[track],
+                let samples = buffer.peek(count: config.windowSamples)
+            else {
+                return nil
+            }
+
+            return Job(
+                track: track,
+                samples: samples,
+                startTime: buffer.startTime,
+                endTime: buffer.startTime + config.windowSeconds,
+                windowSamples: config.windowSamples
+            )
+        }
+    }
+
+    private func process(_ job: Job) async {
+        let resampled: [Float]
+        do {
+            resampled = try dependencies.resample(
+                job.samples,
+                config.sourceSampleRate,
+                config.targetSampleRate
+            )
+        } catch {
+            advance(job, samples: job.windowSamples)
+            emit(.warning("Live resampling failed: \(error.localizedDescription)"))
+            emitMetrics()
+            return
+        }
+
+        guard !resampled.isEmpty else {
+            advance(job, samples: job.windowSamples)
+            emitMetrics()
+            return
+        }
+
+        if Self.rms(resampled) < config.minSpeechRMS {
+            finalizePending(track: job.track)
+            advance(job, samples: job.windowSamples)
+            emitMetrics()
+            return
+        }
+
+        guard let engine = currentEngine() else {
+            advance(job, samples: config.advanceSamples)
+            emitMetrics()
+            return
+        }
+
+        let startedAt = Date()
+        do {
+            let result = try await engine.transcribe(samples: resampled, source: job.track)
+            let latency = Date().timeIntervalSince(startedAt)
+            advance(job, samples: config.advanceSamples)
+
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty {
+                recordLatency(latency)
+            } else {
+                emitResult(
+                    track: job.track,
+                    text: text,
+                    start: job.startTime,
+                    end: job.endTime,
+                    confidence: result.confidence,
+                    latency: latency
+                )
+            }
+        } catch {
+            advance(job, samples: config.advanceSamples)
+            lock.withLock { metrics.chunksFailed += 1 }
+            emit(.warning("Live ASR chunk failed: \(error.localizedDescription)"))
+            emitMetrics()
+        }
+    }
+
+    private func currentEngine() -> (any ASREngine)? {
+        lock.withLock { engine }
+    }
+
+    private func advance(_ job: Job, samples: Int) {
+        lock.withLock {
+            buffers[job.track]?.discard(samples)
+            metrics.audioSeconds += Double(samples) / config.sourceSampleRate
+        }
+    }
+
+    private func emitResult(
+        track: TrackKind,
+        text: String,
+        start: TimeInterval,
+        end: TimeInterval,
+        confidence: Float,
+        latency: TimeInterval
+    ) {
+        let result = lock.withLock {
+            () -> (final: LiveCaptionSegment?, volatile: LiveCaptionSegment?, snapshot: LiveCaptionMetrics) in
+            var finalSegment: LiveCaptionSegment?
+            var volatileSegment: LiveCaptionSegment?
+
+            if let previous = pending[track] {
+                finalSegment = previous.finalized()
+                finalizedText[track] = previous.text
+            }
+
+            let merged = LiveTextMerger.merge(
+                previous: finalizedText[track] ?? "",
+                next: text
+            )
+            if merged.isEmpty {
+                pending.removeValue(forKey: track)
+            } else {
+                let segment = LiveCaptionSegment(
+                    track: track,
+                    startTime: start,
+                    endTime: end,
+                    text: merged,
+                    confidence: confidence,
+                    isFinal: false
+                )
+                pending[track] = segment
+                volatileSegment = segment
+            }
+
+            metrics.chunksProcessed += 1
+            metrics.processingSeconds += latency
+            metrics.lastChunkLatency = latency
+            metrics.endToEndLag = latency + config.windowSeconds
+            metrics.realTimeFactor = metrics.audioSeconds > 0
+                ? metrics.processingSeconds / metrics.audioSeconds
+                : 0
+            metrics.bufferedSeconds = bufferedSecondsLocked()
+            return (finalSegment, volatileSegment, metrics)
+        }
+
+        if let final = result.final {
+            emit(.segment(final))
+        }
+        if let volatile = result.volatile {
+            emit(.segment(volatile))
+        }
+        emit(.metrics(result.snapshot))
+    }
+
+    private func recordLatency(_ latency: TimeInterval) {
+        let snapshot = lock.withLock { () -> LiveCaptionMetrics in
+            metrics.chunksProcessed += 1
+            metrics.processingSeconds += latency
+            metrics.lastChunkLatency = latency
+            metrics.endToEndLag = latency + config.windowSeconds
+            metrics.realTimeFactor = metrics.audioSeconds > 0
+                ? metrics.processingSeconds / metrics.audioSeconds
+                : 0
+            metrics.bufferedSeconds = bufferedSecondsLocked()
+            return metrics
+        }
+        emit(.metrics(snapshot))
+    }
+
+    private func finalizePending(track: TrackKind) {
+        let segment = lock.withLock { () -> LiveCaptionSegment? in
+            guard let segment = pending.removeValue(forKey: track) else { return nil }
+            finalizedText[track] = segment.text
+            return segment
+        }
+        if let segment {
+            emit(.segment(segment.finalized()))
+        }
+    }
+
+    private func emitMetrics() {
+        let snapshot = lock.withLock { () -> LiveCaptionMetrics in
+            metrics.bufferedSeconds = bufferedSecondsLocked()
+            return metrics
+        }
+        emit(.metrics(snapshot))
+    }
+
+    private func bufferedSecondsLocked() -> Double {
+        let maxCount = buffers.values.map(\.count).max() ?? 0
+        return Double(maxCount) / config.sourceSampleRate
+    }
+
+    private func setStatus(_ newStatus: LiveCaptionStatus) {
+        let changed = lock.withLock { () -> Bool in
+            guard status != newStatus else { return false }
+            status = newStatus
+            return true
+        }
+        if changed {
+            emit(.status(newStatus))
+        }
+    }
+
+    private func updateLoadingStatus(_ message: String) {
+        let changed = lock.withLock { () -> Bool in
+            guard case .loading = status else { return false }
+            status = .loading(message)
+            return true
+        }
+        if changed {
+            emit(.status(.loading(message)))
+        }
+    }
+
+    private func emit(_ event: LiveCaptionEvent) {
+        eventContinuation.yield(event)
+    }
+
+    private static func rms(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        return samples.withUnsafeBufferPointer { buffer in
+            AudioLevels.rms(buffer.baseAddress!, count: buffer.count)
+        }
+    }
+}
+
+enum LiveCaptionResampler {
+    static func resample(
+        _ samples: [Float],
+        sourceRate: Double,
+        targetRate: Int
+    ) throws -> [Float] {
+        guard !samples.isEmpty else { return [] }
+        if Int(sourceRate.rounded()) == targetRate {
+            return samples
+        }
+        guard
+            let inputFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sourceRate,
+                channels: 1,
+                interleaved: false
+            ),
+            let buffer = AVAudioPCMBuffer(
+                pcmFormat: inputFormat,
+                frameCapacity: AVAudioFrameCount(samples.count)
+            ),
+            let channel = buffer.floatChannelData?[0]
+        else {
+            throw LiveCaptionError.resampleFormat
+        }
+
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { source in
+            guard let base = source.baseAddress else { return }
+            channel.update(from: base, count: source.count)
+        }
+        return try AudioConverter().resampleBuffer(buffer)
+    }
+}
+
+public enum LiveCaptionError: Error, LocalizedError, Sendable {
+    case resampleFormat
+
+    public var errorDescription: String? {
+        switch self {
+        case .resampleFormat:
+            return "Could not create the live-caption audio format."
+        }
+    }
+}

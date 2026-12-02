@@ -12,11 +12,14 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Welcome to MeetSummary")
-                    .font(.title.bold())
-                Text("Everything runs locally on this Mac. Nothing is uploaded.")
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                AppMark(size: 46)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Welcome to MeetSummary")
+                        .font(.title.bold())
+                    Text("Everything runs locally on this Mac. Nothing is uploaded.")
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if let error = model.errorMessage {
@@ -84,6 +87,7 @@ struct OnboardingView: View {
         }
         .padding(28)
         .frame(width: 620, height: 560)
+        .background(AppBackground())
         .task { await model.refresh(app: app) }
         .sheet(isPresented: $showDoctor) {
             DoctorView()
@@ -165,11 +169,11 @@ final class OnboardingModel {
         microphone = MicrophonePermission.current()
         systemAudio = SystemAudioPermission.current()
         let paths = app.config.paths
-        let modelDirectory = paths.models.appendingPathComponent(
-            ASRModelInfo.modelFolderName,
-            isDirectory: true
+        let health = ModelHealth.check(
+            paths: paths,
+            llmModelPath: app.settings.llmConfig(base: app.config.llm).modelPath
         )
-        modelsReady = FileManager.default.fileExists(atPath: modelDirectory.path)
+        modelsReady = health.parakeet && health.diarization
 
         if isDownloading {
             downloadStatus = "Preparing models…"
@@ -231,8 +235,12 @@ final class OnboardingModel {
                 Task { @MainActor [weak self] in self?.downloadStatus = message }
             }
             await diarizer.unload()
-            modelsReady = true
-            downloadStatus = "Models ready"
+            let health = ModelHealth.check(
+                paths: app.config.paths,
+                llmModelPath: app.settings.llmConfig(base: app.config.llm).modelPath
+            )
+            modelsReady = health.parakeet && health.diarization
+            downloadStatus = modelsReady ? "Models ready" : "Models incomplete"
         } catch {
             modelsReady = false
             downloadStatus = "Download failed: \(error.localizedDescription)"

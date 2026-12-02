@@ -160,6 +160,48 @@ struct RecordingSessionTests {
         #expect(system.startCount == 0)
     }
 
+    @Test func liveAudioHandlerReceivesBothTracks() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = makePaths(root: root)
+        let mic = MockCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let system = MockCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let micCallbacks = CallbackBox()
+        let systemCallbacks = CallbackBox()
+        let received = LiveFrameBox()
+
+        let session = RecordingSession(
+            paths: paths,
+            micFactory: { _, callbacks in
+                micCallbacks.set(callbacks)
+                return mic
+            },
+            systemFactory: { _, callbacks in
+                systemCallbacks.set(callbacks)
+                return system
+            },
+            availableDiskBytes: { _ in 10_000_000_000 },
+            requestMicrophonePermission: { .authorized },
+            requestSystemAudioPermission: { .authorized }
+        )
+
+        _ = try await session.start(title: "Live", liveAudio: { track, samples, rate in
+            received.append(track: track, samples: samples, sampleRate: rate)
+        })
+
+        micCallbacks.value?.samples?([0.1, 0.2])
+        systemCallbacks.value?.samples?([0.3, 0.4])
+
+        let frames = received.frames
+        #expect(frames.count == 2)
+        #expect(frames[0].track == .mic)
+        #expect(frames[0].samples == [0.1, 0.2])
+        #expect(frames[0].sampleRate == 48_000)
+        #expect(frames[1].track == .system)
+        #expect(frames[1].samples == [0.3, 0.4])
+        _ = try session.stop()
+    }
+
     @Test func captureStartFailureWritesFailedMetadata() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -288,4 +330,38 @@ private final class MockCapture: AudioCapturing, @unchecked Sendable {
 
 private struct CaptureFailure: Error, LocalizedError {
     var errorDescription: String? { "simulated capture failure" }
+}
+
+private final class CallbackBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var callbacks: CaptureCallbacks?
+
+    func set(_ callbacks: CaptureCallbacks) {
+        lock.withLock { self.callbacks = callbacks }
+    }
+
+    var value: CaptureCallbacks? {
+        lock.withLock { callbacks }
+    }
+}
+
+private final class LiveFrameBox: @unchecked Sendable {
+    struct Frame {
+        let track: TrackKind
+        let samples: [Float]
+        let sampleRate: Double
+    }
+
+    private let lock = NSLock()
+    private var items: [Frame] = []
+
+    func append(track: TrackKind, samples: [Float], sampleRate: Double) {
+        lock.withLock {
+            items.append(Frame(track: track, samples: samples, sampleRate: sampleRate))
+        }
+    }
+
+    var frames: [Frame] {
+        lock.withLock { items }
+    }
 }

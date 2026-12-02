@@ -38,14 +38,16 @@ targets:
       properties:
         CFBundleDisplayName: MeetSummary
         CFBundleName: MeetSummary
-        CFBundleShortVersionString: "0.1.0"
+        CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
+        CFBundleIconName: AppIcon
         LSMinimumSystemVersion: "15.0"
         NSPrincipalClass: NSApplication
         NSMicrophoneUsageDescription: "MeetSummary records your microphone to transcribe meetings locally."
         NSAudioCaptureUsageDescription: "MeetSummary captures system audio so remote participants are transcribed locally."
         NSHumanReadableCopyright: "Copyright © 2026 nefelim584. All rights reserved."
         LSApplicationCategoryType: "public.app-category.productivity"
+        NSHighResolutionCapable: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nefelim584.MeetSummary
@@ -56,6 +58,15 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+      configs:
+        Release:
+          CODE_SIGN_IDENTITY: "Developer ID Application"
+          CODE_SIGN_STYLE: Manual
+          ENABLE_HARDENED_RUNTIME: YES
+          CODE_SIGN_ENTITLEMENTS: Apps/MeetingApp/MeetSummary.entitlements
 
 schemes:
   MeetingApp:

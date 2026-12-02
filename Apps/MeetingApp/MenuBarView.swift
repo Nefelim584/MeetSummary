@@ -26,6 +26,12 @@ struct MenuBarView: View {
         .keyboardShortcut("r", modifiers: [.command])
 
         Divider()
+        Button("Live Captions") {
+            openWindow(id: "live-captions")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+
+        Divider()
         Text("Recent meetings")
         ForEach(app.meetings.prefix(5)) { meeting in
             Button(meeting.title) {

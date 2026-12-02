@@ -6,7 +6,7 @@ SCHEME := MeetingApp
 DERIVED_DATA := .build/DerivedData
 APP_REQUIREMENTS := Scripts/MeetingApp.requirements
 
-.PHONY: build test app doctor version install-cli reset-permissions clean
+.PHONY: build test app doctor version install-cli reset-permissions release verify-release smoke-release clean
 
 build:
 	$(SWIFT) build
@@ -27,6 +27,15 @@ app:
 	/usr/bin/codesign --force --sign - --requirements $(APP_REQUIREMENTS) \
 		--timestamp=none --preserve-metadata=entitlements,flags \
 		"$(DERIVED_DATA)/Build/Products/Debug/MeetSummary.app"
+
+release:
+	Scripts/package.sh
+
+verify-release:
+	Scripts/verify-release.sh
+
+smoke-release:
+	Scripts/smoke-release.sh
 
 install-cli:
 	$(SWIFT) build -c release

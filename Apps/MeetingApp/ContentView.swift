@@ -12,13 +12,17 @@ struct ContentView: View {
             MeetingSidebar(app: app, showRecording: $showRecording)
                 .navigationSplitViewColumnWidth(min: 250, ideal: 300)
         } detail: {
-            if let meeting = app.selectedMeeting {
-                MeetingDetailView(meeting: meeting, app: app)
-                    .id("\(meeting.id.uuidString)-\(app.dataVersion)")
-            } else {
-                WelcomeView(showRecording: $showRecording)
+            ZStack {
+                AppBackground()
+                if let meeting = app.selectedMeeting {
+                    MeetingDetailView(meeting: meeting, app: app)
+                        .id("\(meeting.id.uuidString)-\(app.dataVersion)")
+                } else {
+                    WelcomeView(showRecording: $showRecording)
+                }
             }
         }
+        .background(AppBackground())
         .frame(minWidth: 980, minHeight: 640)
         .sheet(isPresented: $showRecording, onDismiss: {
             app.reloadMeetings()
@@ -56,14 +60,46 @@ private struct WelcomeView: View {
     @Binding var showRecording: Bool
 
     var body: some View {
-        ContentUnavailableView {
-            Label("No meeting selected", systemImage: "waveform")
-        } description: {
-            Text("Record a meeting or choose one from the library.")
-        } actions: {
-            Button("Record a meeting") { showRecording = true }
-                .keyboardShortcut("r", modifiers: [.command])
+        VStack(spacing: 18) {
+            AppMark(size: 74)
+            Text("MeetSummary")
+                .font(.system(size: 38, weight: .bold, design: .rounded))
+                .foregroundStyle(AppTheme.accent)
+            Text("Record, transcribe, diarize, and summarize meetings without leaving your Mac.")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 520)
+            Button {
+                showRecording = true
+            } label: {
+                Label("Record a meeting", systemImage: "record.circle.fill")
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(AppTheme.indigo)
+            .controlSize(.large)
+            .keyboardShortcut("r", modifiers: [.command])
+
+            HStack(spacing: 10) {
+                featureChip("On-device ASR", "cpu")
+                featureChip("Local LLM", "sparkles")
+                featureChip("Two tracks", "waveform")
+                featureChip("No cloud", "lock.shield")
+            }
+            .padding(.top, 6)
         }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func featureChip(_ title: String, _ icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06)))
     }
 }
 
@@ -83,26 +119,49 @@ private struct MeetingSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Meetings")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    showRecording = true
-                } label: {
-                    Label("Record", systemImage: "record.circle")
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    AppMark(size: 34)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("MeetSummary")
+                            .font(.headline)
+                        Text("Local meeting studio")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        showRecording = true
+                    } label: {
+                        Image(systemName: "record.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(AppTheme.warm, in: Circle())
+                            .shadow(color: AppTheme.coral.opacity(0.35), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Record a new meeting")
+                    .keyboardShortcut("r", modifiers: [.command])
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Record a new meeting")
-                .keyboardShortcut("r", modifiers: [.command])
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Search meetings", text: $search)
+                        .textFieldStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.primary.opacity(0.06))
+                )
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
-
-            TextField("Search meetings", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
 
             if app.meetings.isEmpty {
                 ContentUnavailableView(
@@ -118,12 +177,13 @@ private struct MeetingSidebar: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
             }
 
             Divider()
             queueFooter
         }
-        .background(.bar)
+        .background(.ultraThinMaterial)
     }
 
     @ViewBuilder
@@ -175,25 +235,49 @@ private struct MeetingRow: View {
     let meeting: LibraryMeeting
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(meeting.title)
-                .lineLimit(1)
-                .font(.body.weight(.medium))
-            HStack(spacing: 6) {
-                Text(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))
-                Text("·")
-                Text(meeting.processingStatus.capitalized)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            if !meeting.participants.isEmpty {
-                Text(meeting.participants.joined(separator: ", "))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(statusColor)
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(meeting.title)
                     .lineLimit(1)
+                    .font(.body.weight(.semibold))
+                HStack(spacing: 6) {
+                    Text(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    Text("·")
+                    Text(meeting.processingStatus.capitalized)
+                        .foregroundStyle(statusColor)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                if !meeting.participants.isEmpty {
+                    Text(meeting.participants.joined(separator: ", "))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.primary.opacity(0.05))
+        )
         .accessibilityElement(children: .combine)
+    }
+
+    private var statusColor: Color {
+        switch meeting.processingStatus {
+        case "exported": return AppTheme.mint
+        case "summarized": return AppTheme.cyan
+        case "diarized": return AppTheme.indigo
+        case "transcribed": return AppTheme.violet
+        case "failed": return AppTheme.coral
+        default: return .secondary
+        }
     }
 }

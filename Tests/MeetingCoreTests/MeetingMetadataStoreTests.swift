@@ -122,6 +122,47 @@ struct MeetingMetadataStoreTests {
         }
     }
 
+    @Test func deletesAudioFilesAndRecordsMetadata() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let directory = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        var metadata = makeMetadata(id: id, title: "Delete audio", directory: directory)
+        metadata.tracks.append(
+            AudioTrackMetadata(
+                kind: .system,
+                fileName: "system.wav",
+                sampleRate: 48_000,
+                channelCount: 2,
+                durationSeconds: 0,
+                firstHostTime: 1_000,
+                startOffsetSeconds: 0
+            )
+        )
+        try MeetingMetadataStore.write(metadata, to: directory)
+        try Data([0, 1, 2]).write(to: directory.appendingPathComponent("mic.wav"))
+        try Data([3, 4, 5]).write(to: directory.appendingPathComponent("system.wav"))
+        try Data("keep".utf8).write(to: directory.appendingPathComponent("transcript.json"))
+
+        let result = try MeetingAudioDeletion.deleteAudio(meeting: metadata)
+        #expect(result.deletedFiles.count == 2)
+        #expect(!FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("mic.wav").path
+        ))
+        #expect(!FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("system.wav").path
+        ))
+        #expect(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("transcript.json").path
+        ))
+        #expect(result.meeting.audioDeletedAt != nil)
+        #expect(result.meeting.audioDeleted)
+
+        let loaded = try MeetingMetadataStore.load(from: directory)
+        #expect(loaded.audioDeletedAt != nil)
+        #expect(loaded.tracks.count == 2)
+    }
+
     private func makeMetadata(
         id: UUID,
         title: String,

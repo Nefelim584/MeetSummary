@@ -5,6 +5,7 @@ import SwiftUI
 struct RecordingView: View {
     @State private var model = AppModel.shared.recording
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -40,50 +41,81 @@ struct RecordingView: View {
                 Button("Refresh permissions") {
                     model.refreshPermissions()
                 }
+                Button {
+                    openWindow(id: "live-captions")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    Label("Live Captions", systemImage: "captions.bubble")
+                }
             }
             .font(.caption)
 
-            Divider()
-            output
+            AppTheme.card { output }
             Spacer()
         }
         .padding(24)
         .frame(minWidth: 620, minHeight: 520)
+        .background(AppBackground())
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Record a meeting")
-                .font(.title2.bold())
-            Text("Microphone and system audio are recorded as two independent tracks.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            AppMark(size: 44)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Record a meeting")
+                    .font(.title2.bold())
+                Text("Microphone and system audio are recorded as two independent tracks.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            StatusPill(text: model.state.rawValue.capitalized, color: stateColor)
+        }
+    }
+
+    private var stateColor: Color {
+        switch model.state {
+        case .recording: return AppTheme.coral
+        case .preparing, .stopping: return AppTheme.amber
+        case .finished: return AppTheme.mint
+        case .failed: return AppTheme.coral
+        case .idle: return .secondary
         }
     }
 
     @ViewBuilder
     private var controls: some View {
         HStack(spacing: 16) {
-            Button(model.isRecording ? "Stop" : "Start") {
+            Button {
                 if model.isRecording {
                     model.stop()
                 } else {
                     model.start()
                 }
+            } label: {
+                Label(
+                    model.isRecording ? "Stop" : "Start",
+                    systemImage: model.isRecording ? "stop.fill" : "record.circle"
+                )
+                .padding(.horizontal, 10)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(model.isRecording ? AppTheme.coral : AppTheme.indigo)
+            .controlSize(.large)
             .keyboardShortcut("r", modifiers: [.command])
             .disabled(model.isRecording ? model.isBusy : !model.canStart)
 
             Text(timeString(model.elapsed))
                 .font(.system(.title2, design: .monospaced))
                 .monospacedDigit()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
 
             if model.isRecording {
                 Label("Recording", systemImage: "record.circle")
-                    .foregroundStyle(.red)
-            } else {
-                Text(model.state.rawValue.capitalized)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppTheme.coral)
+                    .symbolEffect(.pulse)
             }
         }
 
@@ -108,11 +140,13 @@ struct RecordingView: View {
     }
 
     private var levelMeters: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Levels")
-                .font(.headline)
-            LevelMeter(label: "Mic", level: model.levels.mic)
-            LevelMeter(label: "System", level: model.levels.system)
+        AppTheme.card {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Levels")
+                    .font(.headline)
+                LevelMeter(label: "Mic", level: model.levels.mic)
+                LevelMeter(label: "System", level: model.levels.system)
+            }
         }
     }
 
@@ -155,9 +189,13 @@ struct RecordingView: View {
         Text(text)
             .font(.callout)
             .foregroundStyle(color)
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(color.opacity(0.2))
+            )
     }
 
     private func timeString(_ seconds: TimeInterval) -> String {

@@ -48,6 +48,8 @@ public enum RecordingError: Error, LocalizedError, Sendable, Equatable {
 }
 
 public final class RecordingSession: @unchecked Sendable {
+    public typealias LiveAudioHandler = @Sendable (TrackKind, [Float], Double) -> Void
+
     public static let minimumFreeDiskBytes: Int64 = 1_073_741_824
 
     public let events: AsyncStream<RecordingEvent>
@@ -89,14 +91,16 @@ public final class RecordingSession: @unchecked Sendable {
                 try MicrophoneCapture(
                     url: url,
                     levelHandler: callbacks.level,
-                    interruptionHandler: callbacks.interruption
+                    interruptionHandler: callbacks.interruption,
+                    samplesHandler: callbacks.samples
                 )
             },
             systemFactory: { url, callbacks in
                 SystemAudioCapture(
                     url: url,
                     levelHandler: callbacks.level,
-                    interruptionHandler: callbacks.interruption
+                    interruptionHandler: callbacks.interruption,
+                    samplesHandler: callbacks.samples
                 )
             },
             availableDiskBytes: { url in
@@ -135,7 +139,10 @@ public final class RecordingSession: @unchecked Sendable {
         self.continuation = streamContinuation
     }
 
-    public func start(title: String) async throws -> MeetingMetadata {
+    public func start(
+        title: String,
+        liveAudio: LiveAudioHandler? = nil
+    ) async throws -> MeetingMetadata {
         guard beginPreparing() else {
             throw RecordingError.invalidState("start requested while \(state.rawValue)")
         }
@@ -197,13 +204,29 @@ public final class RecordingSession: @unchecked Sendable {
             let interruptionHandler: @Sendable (String) -> Void = { [weak self] message in
                 self?.handleInterruption(message)
             }
+            let micSamplesHandler: (@Sendable ([Float]) -> Void)?
+            let systemSamplesHandler: (@Sendable ([Float]) -> Void)?
+            if let liveAudio {
+                micSamplesHandler = { samples in
+                    liveAudio(.mic, samples, 48_000)
+                }
+                systemSamplesHandler = { samples in
+                    liveAudio(.system, samples, 48_000)
+                }
+            } else {
+                micSamplesHandler = nil
+                systemSamplesHandler = nil
+            }
+
             let micCallbacks = CaptureCallbacks(
                 level: micLevelHandler,
-                interruption: interruptionHandler
+                interruption: interruptionHandler,
+                samples: micSamplesHandler
             )
             let systemCallbacks = CaptureCallbacks(
                 level: systemLevelHandler,
-                interruption: interruptionHandler
+                interruption: interruptionHandler,
+                samples: systemSamplesHandler
             )
 
             let mic = try micFactory(

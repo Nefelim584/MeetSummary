@@ -9,6 +9,12 @@ struct MeetingDetailView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            LinearGradient(
+                colors: [AppTheme.indigo, AppTheme.cyan],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(height: 2)
             header
             if let error = detail.errorMessage {
                 Text(error)
@@ -27,6 +33,7 @@ struct MeetingDetailView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .tint(AppTheme.indigo)
             .padding(.horizontal)
             .padding(.bottom, 8)
 
@@ -60,13 +67,19 @@ struct MeetingDetailView: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(detail.metadata?.title ?? meeting.title)
-                    .font(.title2.bold())
+            AppMark(size: 42)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 10) {
+                    Text(detail.metadata?.title ?? meeting.title)
+                        .font(.title2.bold())
+                    StatusPill(
+                        text: meeting.processingStatus.capitalized,
+                        color: statusColor
+                    )
+                }
                 Text(
                     meeting.createdAt.formatted(date: .complete, time: .shortened)
                         + " · " + MeetingMarkdown.durationString(meeting.durationSeconds)
-                        + " · " + meeting.processingStatus.capitalized
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -82,6 +95,8 @@ struct MeetingDetailView: View {
             } label: {
                 Label("Process", systemImage: "gearshape.2")
             }
+            .buttonStyle(.borderedProminent)
+            .tint(AppTheme.indigo)
             .keyboardShortcut("p", modifiers: [.command])
             .disabled(app.queue.isRunning)
 
@@ -90,11 +105,16 @@ struct MeetingDetailView: View {
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
+            .buttonStyle(.bordered)
+            .tint(AppTheme.cyan)
             .keyboardShortcut("e", modifiers: [.command])
             .disabled(app.isExporting)
 
             Menu {
                 Button("Copy Markdown") { app.copySelectedMarkdown() }
+                Button("Copy & Open in Notion") { app.copyAndOpenNotion() }
+                Button("Export to Notion…") { app.exportSelectedToNotion() }
+                    .disabled(!app.settings.notionCloudExportEnabled)
                 Button("Open vault") { app.openVault() }
                 Button("Open logs") { app.openLogs() }
                 SettingsLink { Label("Settings…", systemImage: "gearshape") }
@@ -105,6 +125,18 @@ struct MeetingDetailView: View {
             .accessibilityLabel("More actions")
         }
         .padding()
+        .background(.ultraThinMaterial)
+    }
+
+    private var statusColor: Color {
+        switch meeting.processingStatus {
+        case "exported": return AppTheme.mint
+        case "summarized": return AppTheme.cyan
+        case "diarized": return AppTheme.indigo
+        case "transcribed": return AppTheme.violet
+        case "failed": return AppTheme.coral
+        default: return .secondary
+        }
     }
 
     private var processingBanner: some View {

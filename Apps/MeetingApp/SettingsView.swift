@@ -1,82 +1,230 @@
 import AppKit
 import MeetingCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @State private var app = AppModel.shared
     @State private var healthText = "Not checked"
     @State private var isChecking = false
     @State private var showDoctor = false
+    @State private var notionToken = NotionTokenStore.load() ?? ""
+    @State private var notionTokenStatus = ""
+    @State private var diagnosticsStatus = ""
 
     var body: some View {
         @Bindable var settings = app.settings
-        Form {
-            Section("Storage") {
-                TextField("Obsidian vault", text: $settings.vaultPath)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("Open vault") { app.openVault() }
-                    Button("Open logs") { app.openLogs() }
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                AppMark(size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Settings")
+                        .font(.title2.bold())
+                    Text("Local-first meeting studio")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                LabeledContent("Recordings", value: app.config.paths.recordings.path)
-                    .font(.caption)
-                    .textSelection(.enabled)
+                Spacer()
+                Button("Open Notion") { openNotion() }
+                    .buttonStyle(.bordered)
+                    .tint(AppTheme.violet)
             }
-
-            Section("Local LLM") {
-                Stepper("Port: \(settings.llmPort)", value: $settings.llmPort, in: 1_024...65_535)
-                Stepper("Context: \(settings.llmContext)", value: $settings.llmContext, in: 2_048...65_536, step: 1_024)
-                Toggle("Start the local LLM automatically", isOn: $settings.autoStartLLM)
-                HStack {
-                    Button("Check LLM") {
-                        Task { await checkLLM() }
+            .padding()
+            .background(.ultraThinMaterial)
+            Form {
+                Section("Storage") {
+                    TextField("Obsidian vault", text: $settings.vaultPath)
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        Button("Open vault") { app.openVault() }
+                        Button("Open logs") { app.openLogs() }
                     }
-                    .disabled(isChecking)
-                    if isChecking { ProgressView().controlSize(.small) }
-                    Text(healthText)
+                    LabeledContent("Recordings", value: app.config.paths.recordings.path)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                }
+
+                Section("Local LLM") {
+                    Stepper(
+                        "Port: \(settings.llmPort)", value: $settings.llmPort, in: 1_024...65_535)
+                    Stepper(
+                        "Context: \(settings.llmContext)", value: $settings.llmContext,
+                        in: 2_048...65_536,
+                        step: 1_024)
+                    Toggle("Start the local LLM automatically", isOn: $settings.autoStartLLM)
+                    HStack {
+                        Button("Check LLM") {
+                            Task { await checkLLM() }
+                        }
+                        .disabled(isChecking)
+                        if isChecking { ProgressView().controlSize(.small) }
+                        Text(healthText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(
+                        "The model is only contacted at 127.0.0.1; no audio or text leaves this Mac."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Section("Transcription") {
+                    Picker("ASR engine", selection: $settings.asrEngine) {
+                        Text("Parakeet TDT 0.6B v3").tag("parakeet-tdt-0.6b-v3")
+                    }
+                    Picker("Language hint", selection: $settings.languageHint) {
+                        Text("Auto").tag("auto")
+                        Text("English").tag("en")
+                        Text("Russian").tag("ru")
+                    }
+                    Text(
+                        "Parakeet currently auto-detects language; the hint is stored for the ASR fallback."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Section("Live captions") {
+                    Toggle(
+                        "Show live captions while recording", isOn: $settings.liveCaptionsEnabled)
+                    Text(
+                        "Live text is provisional and may repeat or miss words. "
+                            + "The offline transcript remains the source of truth."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Section("Notion") {
+                    Toggle("Allow Notion cloud export", isOn: $settings.notionCloudExportEnabled)
+                    Text(
+                        "Uploads the meeting title, summary, and transcript to notion.so. "
+                            + "The rest of the pipeline stays local."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    TextField("Parent page ID", text: $settings.notionParentPageID)
+                    SecureField("Integration token", text: $notionToken)
+                    HStack {
+                        Button("Save token") { saveNotionToken() }
+                        Button("Remove token") {
+                            NotionTokenStore.delete()
+                            notionToken = ""
+                            notionTokenStatus = "Token removed."
+                        }
+                        Button("Open Notion") { openNotion() }
+                    }
+                    if !notionTokenStatus.isEmpty {
+                        Text(notionTokenStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(
+                        "Create an integration at notion.so/my-integrations, share the parent "
+                            + "page with it, then paste the page ID and token here."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Section("Privacy") {
+                    Toggle(
+                        "Delete audio after transcription and diarization",
+                        isOn: $settings.deleteAudioAfterTranscription
+                    )
+                    Text(
+                        "Removes mic.wav and system.wav once both audio stages finish. "
+                            + "The transcript, summary, and notes remain. This cannot be undone."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Toggle("Delete audio after export", isOn: $settings.deleteAudioAfterExport)
+                    Text("Off by default. The transcript, summary, and notes remain available.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text("The model is only contacted at 127.0.0.1; no audio or text leaves this Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
 
-            Section("Transcription") {
-                Picker("ASR engine", selection: $settings.asrEngine) {
-                    Text("Parakeet TDT 0.6B v3").tag("parakeet-tdt-0.6b-v3")
+                Section("Diagnostics") {
+                    Text("MeetSummary \(AppInfo.version) (build \(AppInfo.build))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Run Doctor") { showDoctor = true }
+                    Button("Show Onboarding") { app.presentOnboarding() }
+                    HStack {
+                        Button("Export settings…") { exportSettings() }
+                        Button("Import settings…") { importSettings() }
+                    }
+                    HStack {
+                        Button("Export diagnostics…") { app.exportDiagnostics() }
+                        Button("Export logs…") { app.exportLogs() }
+                        Button("Open Logs") { app.openLogs() }
+                    }
+                    if !diagnosticsStatus.isEmpty {
+                        Text(diagnosticsStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Settings export excludes the Notion token and onboarding state. "
+                        + "Transcript text is never written to the logs.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Picker("Language hint", selection: $settings.languageHint) {
-                    Text("Auto").tag("auto")
-                    Text("English").tag("en")
-                    Text("Russian").tag("ru")
-                }
-                Text("Parakeet currently auto-detects language; the hint is stored for the ASR fallback.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-
-            Section("Privacy") {
-                Toggle("Delete audio after export", isOn: $settings.deleteAudioAfterExport)
-                Text("Off by default. The transcript, summary, and notes remain available.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Diagnostics") {
-                Button("Run Doctor") { showDoctor = true }
-                Button("Show Onboarding") { app.presentOnboarding() }
-                Button("Open Logs") { app.openLogs() }
-                Text("Transcript text is never written to the logs.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         }
-        .formStyle(.grouped)
-        .frame(width: 580, height: 520)
+        .frame(width: 620, height: 680)
+        .background(AppBackground())
         .sheet(isPresented: $showDoctor) {
             DoctorView()
                 .frame(minWidth: 760, minHeight: 580)
+        }
+    }
+
+    private func exportSettings() {
+        let panel = NSSavePanel()
+        panel.title = "Export MeetSummary settings"
+        panel.nameFieldStringValue = "MeetSummary-Settings.json"
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try app.settings.snapshot.encoded().write(to: url, options: .atomic)
+            diagnosticsStatus = "Settings exported (token excluded)."
+        } catch {
+            diagnosticsStatus = error.localizedDescription
+        }
+    }
+
+    private func importSettings() {
+        let panel = NSOpenPanel()
+        panel.title = "Import MeetSummary settings"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            let snapshot = try AppSettingsSnapshot.decode(data)
+            app.settings.apply(snapshot)
+            diagnosticsStatus = "Settings imported. Notion token is unchanged."
+        } catch {
+            diagnosticsStatus = error.localizedDescription
+        }
+    }
+
+    private func saveNotionToken() {
+        do {
+            try NotionTokenStore.save(notionToken)
+            notionTokenStatus = "Token saved to the macOS Keychain."
+        } catch {
+            notionTokenStatus = error.localizedDescription
+        }
+    }
+
+    private func openNotion() {
+        guard let url = URL(string: "notion://") else { return }
+        if !NSWorkspace.shared.open(url) {
+            notionTokenStatus = "Notion is not installed or cannot be opened."
         }
     }
 

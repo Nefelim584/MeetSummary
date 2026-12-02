@@ -463,25 +463,28 @@ public struct Doctor: Sendable {
         }
 
         let model = context.llmConfig.modelPath
-        guard FileManager.default.fileExists(atPath: model.path) else {
-            return DoctorCheck(
-                id: "models",
-                title: "Model directory",
-                status: .fail,
-                detail: "LLM model missing at \(model.path)",
-                remediation: "Download the Qwen3.5-4B Q6_K GGUF there or set MEETSUM_LLM_MODEL."
-            )
-        }
-
+        let health = ModelHealth.check(paths: context.paths, llmModelPath: model)
         let size = (try? FileManager.default.attributesOfItem(atPath: model.path)[.size])
             .flatMap { $0 as? NSNumber }?.int64Value
         let sizeText = size.map(Format.bytes) ?? "size unknown"
+
+        if health.isReadyForSummary {
+            return DoctorCheck(
+                id: "models",
+                title: "Model directory",
+                status: .pass,
+                detail: "\(modelsDirectory.path) writable; Parakeet, pyannote, Silero VAD, "
+                    + "and LLM (\(sizeText)) present"
+            )
+        }
+
         return DoctorCheck(
             id: "models",
             title: "Model directory",
-            status: .pass,
-            detail: "\(modelsDirectory.path) writable; LLM model present (\(sizeText)); "
-                + "ASR/diarization models are downloaded in later phases"
+            status: .fail,
+            detail: "Missing: " + (health.missing.joined(separator: "; ")),
+            remediation: "Open onboarding and download the missing models; "
+                + "set MEETSUM_LLM_MODEL for the GGUF if needed."
         )
     }
 

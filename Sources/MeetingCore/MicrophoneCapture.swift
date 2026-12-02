@@ -9,6 +9,7 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     private let writer: WAVFileWriter
     private let levelHandler: @Sendable (Float) -> Void
     private let interruptionHandler: @Sendable (String) -> Void
+    private let samplesHandler: (@Sendable ([Float]) -> Void)?
     private let lock = NSLock()
 
     private var firstHostTimeValue: UInt64?
@@ -32,7 +33,8 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     init(
         url: URL,
         levelHandler: @escaping @Sendable (Float) -> Void,
-        interruptionHandler: @escaping @Sendable (String) -> Void
+        interruptionHandler: @escaping @Sendable (String) -> Void,
+        samplesHandler: (@Sendable ([Float]) -> Void)? = nil
     ) throws {
         let engine = AVAudioEngine()
         let inputFormat = engine.inputNode.inputFormat(forBus: 0)
@@ -58,6 +60,7 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         self.writer = try WAVFileWriter(url: url, sampleRate: 48_000, channelCount: 1)
         self.levelHandler = levelHandler
         self.interruptionHandler = interruptionHandler
+        self.samplesHandler = samplesHandler
     }
 
     func start() throws {
@@ -154,6 +157,10 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         guard frameCount > 0, let channel = converted.floatChannelData?[0] else { return }
 
         levelHandler(AudioLevels.normalized(rms: AudioLevels.rms(channel, count: frameCount)))
+
+        if let samplesHandler {
+            samplesHandler(Array(UnsafeBufferPointer(start: channel, count: frameCount)))
+        }
 
         var pcm = [Int16](repeating: 0, count: frameCount)
         for index in 0..<frameCount {

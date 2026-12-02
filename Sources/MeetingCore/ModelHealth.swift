@@ -1,0 +1,101 @@
+import Foundation
+
+public struct ModelHealth: Sendable, Equatable {
+    public var parakeet: Bool
+    public var diarization: Bool
+    public var vad: Bool
+    public var llm: Bool
+    public var missing: [String]
+
+    public var isReadyForProcessing: Bool {
+        parakeet && diarization && vad
+    }
+
+    public var isReadyForSummary: Bool {
+        isReadyForProcessing && llm
+    }
+
+    public init(
+        parakeet: Bool,
+        diarization: Bool,
+        vad: Bool,
+        llm: Bool,
+        missing: [String]
+    ) {
+        self.parakeet = parakeet
+        self.diarization = diarization
+        self.vad = vad
+        self.llm = llm
+        self.missing = missing
+    }
+
+    public static func check(paths: Paths, llmModelPath: URL) -> ModelHealth {
+        let fileManager = FileManager.default
+        var missing: [String] = []
+
+        let parakeetDirectory = paths.models.appendingPathComponent(
+            ASRModelInfo.modelFolderName,
+            isDirectory: true
+        )
+        let parakeetFiles = [
+            "Encoder.mlmodelc",
+            "Decoder.mlmodelc",
+            "JointDecision.mlmodelc",
+            "Preprocessor.mlmodelc",
+            "parakeet_vocab.json",
+        ]
+        let parakeet = parakeetFiles.allSatisfy {
+            fileManager.fileExists(
+                atPath: parakeetDirectory.appendingPathComponent($0).path
+            )
+        }
+        if !parakeet {
+            missing.append("Parakeet ASR (\(parakeetDirectory.path))")
+        }
+
+        let diarizationDirectory = paths.models.appendingPathComponent(
+            "speaker-diarization-coreml",
+            isDirectory: true
+        )
+        let diarizationFiles = [
+            "Segmentation.mlmodelc",
+            "Embedding.mlmodelc",
+            "PldaRho.mlmodelc",
+            "FBank.mlmodelc",
+        ]
+        let diarization = diarizationFiles.allSatisfy {
+            fileManager.fileExists(
+                atPath: diarizationDirectory.appendingPathComponent($0).path
+            )
+        }
+        if !diarization {
+            missing.append("pyannote diarization (\(diarizationDirectory.path))")
+        }
+
+        let vadDirectory = paths.models.appendingPathComponent(
+            "silero-vad-coreml",
+            isDirectory: true
+        )
+        let vadModels = (try? fileManager.contentsOfDirectory(
+            at: vadDirectory,
+            includingPropertiesForKeys: nil
+        ))?.filter { $0.pathExtension == "mlmodelc" } ?? []
+        let vad = !vadModels.isEmpty
+        if !vad {
+            missing.append("Silero VAD (\(vadDirectory.path))")
+        }
+
+        let llm = fileManager.fileExists(atPath: llmModelPath.path)
+        if !llm {
+            missing.append("LLM model (\(llmModelPath.path))")
+        }
+
+        return ModelHealth(
+            parakeet: parakeet,
+            diarization: diarization,
+            vad: vad,
+            llm: llm,
+            missing: missing
+        )
+    }
+}

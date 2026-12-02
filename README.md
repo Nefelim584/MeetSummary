@@ -136,6 +136,11 @@ open .build/DerivedData/Build/Products/Debug/MeetSummary.app
 
 # 3. Optional: install the CLI as ~/bin/meet
 make install-cli
+
+# 4. Release package (DMG + zip; ad-hoc without a Developer ID identity)
+make release
+make verify-release
+make smoke-release
 ```
 
 The app asks for **Microphone** and **System Audio Recording** the first time you record. Use
@@ -160,6 +165,9 @@ it, then paste the parent page ID and token in **Settings → Notion**. Enable
 
 Setup, block mapping, rate limits, and privacy notes are in [`docs/notion.md`](docs/notion.md).
 
+Release signing, notarization, DMG packaging, and the clean-account checklist are in
+[`docs/release.md`](docs/release.md).
+
 ## Features
 
 - Two-track WAV capture with host-time alignment and a recording state machine.
@@ -170,7 +178,8 @@ Setup, block mapping, rate limits, and privacy notes are in [`docs/notion.md`](d
 - Optional live captions window with `Me`/`Them` labels and RTF/latency metrics.
 - Opt-in audio deletion after transcription/diarization, or after export.
 - Notion cloud export plus a clipboard-first local handoff.
-- A colorful native SwiftUI shell with menu-bar recording and a diagnostics screen.
+- A colorful native SwiftUI shell with menu-bar recording, diagnostics/log export, settings
+  backup, and CLI `meet backup` / `meet restore`.
 
 ## Repository map
 
@@ -194,6 +203,7 @@ Setup, block mapping, rate limits, and privacy notes are in [`docs/notion.md`](d
 - [Live captions](docs/live-captions.md) — sliding-window ASR, metrics, limits, gate.
 - [Notion](docs/notion.md) — integration token, parent page, block mapping, privacy.
 - [App shell](docs/app.md) — onboarding, queue, transcript/summary UI, settings.
+- [Performance](docs/performance.md) — 16 GB ASR/diarization measurements and memory ceiling.
 
 ## Development
 
@@ -213,3 +223,23 @@ MEETSUM_RUN_LIVE_INTEGRATION=1 swift test     # live caption pipeline with Parak
 ```
 
 
+
+## Status
+
+| Phase | Scope | State |
+|---|---|---|
+| 0–5 | Bootstrap, capture, ASR, diarization, library, summaries | Complete |
+| 6 | Full SwiftUI app, permissions, queue, library, transcript/summary UI | Complete |
+| 7 | Optional live captions (sliding-window Parakeet) | Complete; second-call gate deferred |
+| Post-7 | Notion connector, audio deletion, colorful UI refresh, README | Complete; live Notion token test pending |
+| 8 | Identity, Release packaging, diagnostics, performance, backup/restore, smoke tests | Complete for local scope; signing/notarization/clean-account deferred |
+
+Known limits: co-located speakers need headphones; live captions are provisional and pause under
+Low Power Mode/thermal pressure; Notion export requires an integration token; there is no AEC or
+true streaming ASR yet. Release details are in [docs/release.md](docs/release.md).
+
+---
+
+<div align="center">
+  <sub>Built for a 16 GB Apple silicon Mac. Audio stays home.</sub>
+</div>

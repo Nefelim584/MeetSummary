@@ -53,6 +53,8 @@ meet delete <id> --yes
 - The Obsidian copy goes to `<vault>/MeetSummary/`.
 - `--no-reveal` suppresses Finder reveal.
 - `--delete-audio` is opt-in and removes only `mic.wav`/`system.wav` after a successful export.
+- The app can also delete audio after transcription + diarization (Settings → Privacy). It records
+  `audioDeletedAt` in `meeting.json`; transcript, speakers, summary, and notes remain.
 - `meet storage` reports database, recording, audio, and exported Markdown sizes.
 - `meet delete` requires `--yes`. It removes the recording directory and database rows by default;
   the external Obsidian file is kept unless `--delete-export` is passed.
@@ -99,6 +101,20 @@ If the target exists:
 3. `notes.md` and the previously recorded vault export, if either exists.
 
 Transcription and diarization commands also refresh the library and any existing notes/export.
+
+## Backup and restore
+
+```bash
+meet backup --output ~/Desktop/MeetSummary-backup.tar.gz
+meet restore ~/Desktop/MeetSummary-backup.tar.gz --yes
+```
+
+- Backup archives `Recordings/` and a consistent `library.sqlite` snapshot (SQLite `.backup`),
+  excluding models, logs, exports, and the transcription cache.
+- Restore replaces recordings/database when present in the archive, with rollback on failure.
+  Quit MeetSummary first; the app must not hold the database open.
+- Settings JSON is exported/imported separately from **Settings → Diagnostics** (Notion token
+  excluded).
 
 ## Doctor
 
