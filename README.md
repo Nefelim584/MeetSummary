@@ -45,12 +45,12 @@ and an optional Notion handoff. There is no account, no telemetry, and no cloud 
 
 ```mermaid
 flowchart LR
-    subgraph Capture["Capture (local)"]
+    subgraph Capture
         MIC["Microphone<br/>48 kHz mono"]
         SYS["System audio tap<br/>48 kHz stereo"]
     end
 
-    subgraph Core["On-device pipeline"]
+    subgraph Core
         REC["RecordingSession<br/>state machine + WAV"]
         ASR["Parakeet TDT 0.6B<br/>CoreML / ANE"]
         DIAR["pyannote community-1<br/>CoreML"]
@@ -58,7 +58,7 @@ flowchart LR
         LIB["Meeting library<br/>SQLite + artifacts"]
     end
 
-    subgraph Output["Output"]
+    subgraph Output
         MD["Markdown / Obsidian"]
         LIVE["Live captions<br/>provisional"]
         NOTION["Notion export<br/>opt-in cloud"]
@@ -105,7 +105,7 @@ sequenceDiagram
     Capture->>Buffer: 48 kHz frames
     Buffer->>ASR: 3 s window / 0.5 s overlap
     ASR-->>UI: volatile + final segments
-    Note over Capture,UI: On Stop, live ASR unloads; offline transcription runs again.
+    Note over Capture,UI: On Stop, live ASR unloads and offline transcription runs again.
 ```
 
 Enable it in **Settings → Live captions**. Design details and limits are in
