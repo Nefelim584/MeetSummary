@@ -68,8 +68,20 @@ struct SummaryValidationTests {
         )
         #expect(!missingResult.errors.isEmpty)
 
+        // Mid-segment timestamp (20s falls inside segment 0 [0s, 28s]) is grounded.
+        var midSegment = valid
+        midSegment.actionItems[0].timestamp = "00:00:20"
+        let midResult = SummaryValidator.validate(
+            midSegment,
+            transcript: fixture.transcript,
+            participants: ["Alice"]
+        )
+        #expect(midResult.errors.isEmpty)
+        #expect(midResult.warnings.isEmpty)
+
+        // Timestamp outside all segment [startTime, endTime] ranges triggers a warning.
         var ungrounded = valid
-        ungrounded.actionItems[0].timestamp = "00:00:20"
+        ungrounded.actionItems[0].timestamp = "00:05:00"
         ungrounded.actionItems[0].owner = "Bob"
         ungrounded.actionItems[0].due = "Friday"
         let warnings = SummaryValidator.validate(
@@ -79,6 +91,34 @@ struct SummaryValidationTests {
         )
         #expect(warnings.errors.isEmpty)
         #expect(warnings.warnings.count >= 3)
+    }
+
+    @Test func parsesJSONWhenPreambleAndPostambleContainBraces() throws {
+        let fencedWithBraces = """
+        I will return the schema {summary, decisions, action_items, open_questions}:
+        ```json
+        \(validSummaryJSON())
+        ```
+        Trailing note with } brace.
+        """
+        let decodedFenced = try SummaryJSON.decode(fencedWithBraces)
+        #expect(decodedFenced.summary.contains("Alice"))
+        #expect(decodedFenced.decisions == ["Proceed with the two-stage rollout."])
+
+        let unfencedWithBraces = """
+        Schema overview: {summary, decisions}
+        \(validSummaryJSON())
+        """
+        let decodedUnfenced = try SummaryJSON.decode(unfencedWithBraces)
+        #expect(decodedUnfenced.summary.contains("Alice"))
+
+        let withBracesInsideStrings = """
+        ```json
+        {"summary":"Reviewed {auth} and \\"quotes\\".","decisions":[],"action_items":[],"open_questions":[]}
+        ```
+        """
+        let decodedEscaped = try SummaryJSON.decode(withBracesInsideStrings)
+        #expect(decodedEscaped.summary == #"Reviewed {auth} and "quotes"."#)
     }
 
     @Test func rendersSummarySectionsInMarkdown() throws {

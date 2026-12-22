@@ -557,10 +557,12 @@ final class AppModel {
             let speakers = try? SpeakerStore.load(
                 from: URL(fileURLWithPath: workingMeeting.directory, isDirectory: true)
             )
+            let summaryOptions = SummaryOptions.forContextSize(llmConfig.contextSize)
             let summaryResult = try await SummaryService(client: client).summarize(
                 meeting: workingMeeting,
                 transcript: diarization.transcript,
                 speakers: speakers,
+                options: summaryOptions,
                 progress: progress
             )
             try Task.checkCancellation()

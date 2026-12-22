@@ -139,6 +139,7 @@ public struct LLMClient: Sendable {
     ) async throws -> LLMChatResult {
         var lastError: Error?
         for attempt in 0..<2 {
+            try Task.checkCancellation()
             do {
                 return try await chatOnce(
                     messages: messages,
@@ -146,28 +147,38 @@ public struct LLMClient: Sendable {
                     temperature: temperature,
                     timeout: timeout
                 )
-            } catch let error as LLMClientError {
-                lastError = error
-                if case .httpStatus(let code, _) = error, (400..<500).contains(code) {
-                    throw error
-                }
-                if attempt == 0 {
-                    try await Task.sleep(for: .milliseconds(200))
-                    continue
-                }
-                throw error
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw Task.isCancelled ? CancellationError() : error
+            } catch let error as URLError where error.code == .timedOut {
+                throw LLMClientError.transport(error.localizedDescription)
+            } catch let error as LLMClientError {
+                lastError = error
+                guard attempt == 0, Self.shouldRetry(error) else {
+                    throw error
+                }
+                try await Task.sleep(for: .milliseconds(200))
             } catch {
                 lastError = error
-                if attempt == 0 {
-                    try await Task.sleep(for: .milliseconds(200))
-                    continue
+                guard attempt == 0 else {
+                    throw LLMClientError.transport(error.localizedDescription)
                 }
-                throw LLMClientError.transport(error.localizedDescription)
+                try await Task.sleep(for: .milliseconds(200))
             }
         }
         throw LLMClientError.transport(lastError?.localizedDescription ?? "chat failed")
+    }
+
+    private static func shouldRetry(_ error: LLMClientError) -> Bool {
+        switch error {
+        case .transport:
+            return true
+        case .httpStatus(let code, _):
+            return code >= 500
+        case .decoding, .emptyResponse:
+            return false
+        }
     }
 
     private func chatOnce(
@@ -176,6 +187,7 @@ public struct LLMClient: Sendable {
         temperature: Double,
         timeout: TimeInterval
     ) async throws -> LLMChatResult {
+        try Task.checkCancellation()
         let body = ChatRequest(
             model: "local",
             messages: messages,
@@ -198,6 +210,12 @@ public struct LLMClient: Sendable {
         let response: LLMHTTPResponse
         do {
             response = try await transport(request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw Task.isCancelled ? CancellationError() : error
+        } catch let error as URLError where error.code == .timedOut {
+            throw error
         } catch {
             throw LLMClientError.transport(error.localizedDescription)
         }

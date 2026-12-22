@@ -96,10 +96,14 @@ struct LLMClientTests {
         }
     }
 
-    @Test func chatRejectsEmptyCompletion() async {
+    @Test func chatRejectsEmptyCompletionWithoutRetry() async {
+        let recorder = RequestRecorder()
         let client = LLMClient(
             config: testLLMConfig(),
-            transport: { _ in llmResponse(#"{"choices":[]}"#) }
+            transport: { request in
+                recorder.record(request)
+                return llmResponse(#"{"choices":[]}"#)
+            }
         )
 
         do {
@@ -110,12 +114,17 @@ struct LLMClientTests {
         } catch {
             Issue.record("unexpected error: \(error)")
         }
+        #expect(recorder.requests.count == 1)
     }
 
-    @Test func chatRejectsMalformedPayload() async {
+    @Test func chatRejectsMalformedPayloadWithoutRetry() async {
+        let recorder = RequestRecorder()
         let client = LLMClient(
             config: testLLMConfig(),
-            transport: { _ in llmResponse(#"{"choices":"nope"}"#) }
+            transport: { request in
+                recorder.record(request)
+                return llmResponse(#"{"choices":"nope"}"#)
+            }
         )
 
         do {
@@ -130,6 +139,120 @@ struct LLMClientTests {
         } catch {
             Issue.record("unexpected error: \(error)")
         }
+        #expect(recorder.requests.count == 1)
+    }
+
+    @Test func chatPropagatesCancellationErrorWithoutWrappingOrRetry() async {
+        let recorder = RequestRecorder()
+        let client = LLMClient(
+            config: testLLMConfig(),
+            transport: { request in
+                recorder.record(request)
+                throw CancellationError()
+            }
+        )
+
+        do {
+            _ = try await client.chat(prompt: "hello")
+            Issue.record("expected CancellationError")
+        } catch is CancellationError {
+            // expected
+        } catch {
+            Issue.record("expected CancellationError, got \(error)")
+        }
+        #expect(recorder.requests.count == 1)
+    }
+
+    @Test func chatPropagatesURLErrorCancelledWithoutWrappingOrRetry() async {
+        let recorder = RequestRecorder()
+        let client = LLMClient(
+            config: testLLMConfig(),
+            transport: { request in
+                recorder.record(request)
+                throw URLError(.cancelled)
+            }
+        )
+
+        do {
+            _ = try await client.chat(prompt: "hello")
+            Issue.record("expected URLError.cancelled")
+        } catch let error as URLError {
+            #expect(error.code == .cancelled)
+        } catch {
+            Issue.record("expected URLError(.cancelled), got \(error)")
+        }
+        #expect(recorder.requests.count == 1)
+    }
+
+    @Test func chatConvertsURLErrorCancelledToCancellationErrorWhenTaskCancelled() async {
+        let recorder = RequestRecorder()
+        let client = LLMClient(
+            config: testLLMConfig(),
+            transport: { request in
+                recorder.record(request)
+                try await Task.sleep(for: .seconds(5))
+                return llmResponse(#"{"choices":[{"message":{"content":"ok"}}]}"#)
+            }
+        )
+
+        let task = Task {
+            try await client.chat(prompt: "hello")
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            Issue.record("expected CancellationError")
+        } catch is CancellationError {
+            // expected
+        } catch {
+            Issue.record("expected CancellationError, got \(error)")
+        }
+        #expect(recorder.requests.count <= 1)
+    }
+
+    @Test func chatDoesNotRetryOnTimeout() async {
+        let recorder = RequestRecorder()
+        let client = LLMClient(
+            config: testLLMConfig(),
+            transport: { request in
+                recorder.record(request)
+                throw URLError(.timedOut)
+            }
+        )
+
+        do {
+            _ = try await client.chat(prompt: "hello", timeout: 900)
+            Issue.record("expected timeout transport error")
+        } catch let error as LLMClientError {
+            if case .transport = error {
+                // expected
+            } else {
+                Issue.record("unexpected error: \(error)")
+            }
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        #expect(recorder.requests.count == 1)
+    }
+
+    @Test func chatRetriesOnceOnTransient503ThenSucceeds() async throws {
+        let recorder = RequestRecorder()
+        let client = LLMClient(
+            config: testLLMConfig(),
+            transport: { request in
+                recorder.record(request)
+                if recorder.requests.count == 1 {
+                    return llmResponse("loading model", status: 503)
+                }
+                return llmResponse(#"{"choices":[{"message":{"content":"ready"}}]}"#)
+            }
+        )
+
+        let result = try await client.chat(prompt: "hello")
+        #expect(result.text == "ready")
+        #expect(recorder.requests.count == 2)
     }
 }
 

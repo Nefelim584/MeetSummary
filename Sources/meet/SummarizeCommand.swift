@@ -9,6 +9,8 @@ struct SummaryDryRunReport: Codable {
     var estimatedTokens: Int
     var mapReduce: Bool
     var promptVersion: String
+    var contextSize: Int
+    var targetChunkTokens: Int
 }
 
 struct SummarizeCommand: AsyncParsableCommand {
@@ -28,6 +30,12 @@ struct SummarizeCommand: AsyncParsableCommand {
 
     @Option(name: .customLong("llm-url"), help: "Attach to an existing OpenAI-compatible server URL.")
     var llmURL: String?
+
+    @Flag(name: .customLong("allow-remote-llm"), help: "Allow --llm-url to target a non-loopback host.")
+    var allowRemoteLLM = false
+
+    @Option(name: .long, help: "Override LLM context window size in tokens (minimum 2048).")
+    var context: Int?
 
     @Flag(name: .customLong("start-llm"), help: "Start a temporary llm server if one is not running.")
     var startLLM = false
@@ -50,34 +58,29 @@ struct SummarizeCommand: AsyncParsableCommand {
             let transcript = try TranscriptStore.load(from: directory)
             let speakers = SpeakerStore.loadIfPresent(from: directory)
 
-            let llmConfig: LLMConfig
-            if let llmURL {
-                guard let parsed = URL(string: llmURL),
-                      let host = parsed.host,
-                      !host.isEmpty
-                else {
-                    throw ValidationError("--llm-url must be an http(s) URL with a host.")
-                }
-                let base = config.llm
-                llmConfig = LLMConfig(
-                    executable: base.executable,
-                    preset: base.preset,
-                    host: host,
-                    port: parsed.port ?? base.port,
-                    contextSize: base.contextSize,
-                    gpuLayers: base.gpuLayers,
-                    threads: base.threads,
-                    modelPath: base.modelPath
-                )
-            } else {
-                llmConfig = config.llm
+            if let context, context < 2_048 {
+                throw ValidationError("--context must be at least 2048.")
             }
 
+            let baseLLM = context.map { config.llm.withContextSize($0) } ?? config.llm
+            let llmConfig: LLMConfig
+            if let llmURL {
+                let allowRemote = allowRemoteLLM || LLMConfig.allowsRemoteEnvironment()
+                llmConfig = try baseLLM.overridingEndpoint(
+                    urlString: llmURL,
+                    allowRemote: allowRemote
+                )
+            } else {
+                llmConfig = baseLLM
+            }
+
+            let summaryOptions = SummaryOptions.forContextSize(llmConfig.contextSize)
             let service = SummaryService(client: LLMClient(config: llmConfig))
             let plan = service.plan(
                 meeting: meeting,
                 transcript: transcript,
-                speakers: speakers
+                speakers: speakers,
+                options: summaryOptions
             )
 
             if dryRun {
@@ -87,12 +90,15 @@ struct SummarizeCommand: AsyncParsableCommand {
                     turns: plan.turns.count,
                     estimatedTokens: plan.estimatedTokens,
                     mapReduce: plan.isMapReduce,
-                    promptVersion: SummaryPromptBuilder.version
+                    promptVersion: SummaryPromptBuilder.version,
+                    contextSize: llmConfig.contextSize,
+                    targetChunkTokens: summaryOptions.targetChunkTokens
                 )
                 if json {
                     try CLIOutput.printJSON(report)
                 } else {
                     print("Meeting:       \(meeting.title)")
+                    print("Context:       \(report.contextSize) tokens (chunk budget ~\(report.targetChunkTokens))")
                     print("Chunks:        \(report.chunks)")
                     print("Turns:         \(report.turns)")
                     print("Transcript:    ~\(report.estimatedTokens) tokens")
@@ -106,7 +112,7 @@ struct SummarizeCommand: AsyncParsableCommand {
                 if json {
                     try CLIOutput.printJSON(existing)
                 } else {
-                    print("Summary already exists (\(existing.generatedAt.formatted()). Use --force to regenerate.")
+                    print("Summary already exists (\(existing.generatedAt.formatted())). Use --force to regenerate.")
                     print("Model: \(existing.model)")
                 }
                 return
@@ -147,6 +153,7 @@ struct SummarizeCommand: AsyncParsableCommand {
                 meeting: meeting,
                 transcript: transcript,
                 speakers: speakers,
+                options: summaryOptions,
                 progress: progress
             )
             try SummaryStore.write(result.summary, to: directory)
