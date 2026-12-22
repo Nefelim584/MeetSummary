@@ -37,6 +37,7 @@ public final class RecordingViewModel {
 
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var liveEventTask: Task<Void, Never>?
+    @ObservationIgnored private var liveStartTask: Task<Void, Never>?
     @ObservationIgnored private var liveService: LiveCaptionService?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var startTask: Task<Void, Never>?
@@ -148,9 +149,20 @@ public final class RecordingViewModel {
     /// Waits for the live ASR engine to unload so offline processing can load
     /// its own copy without exceeding the memory budget.
     public func stopLiveCaptions() async {
-        guard let service = liveService else { return }
+        let startTask = liveStartTask
+        liveStartTask = nil
+        let service = liveService
         liveService = nil
-        await service.stop()
+        startTask?.cancel()
+        if let service {
+            await service.stop()
+        }
+        if let startTask {
+            await startTask.value
+            if let service {
+                await service.stop()
+            }
+        }
     }
 
     private func beginStart() -> Task<Void, Never> {
@@ -173,7 +185,7 @@ public final class RecordingViewModel {
                 liveService = service
                 liveStatus = .loading("Starting live captions…")
                 consumeLiveEvents(service)
-                Task { await service.start() }
+                liveStartTask = Task { await service.start() }
                 liveAudio = { track, samples, sampleRate in
                     service.enqueue(track: track, samples: samples, sampleRate: sampleRate)
                 }
@@ -324,6 +336,14 @@ public final class RecordingViewModel {
                 pendingFinishedMeetingID = finished.id
                 elapsed = finished.durationSeconds
                 hasCustomTitle = false
+            }
+            if (latest == .finished || latest == .failed),
+               !isStarting,
+               !isStopping,
+               liveService != nil || liveStartTask != nil {
+                Task { @MainActor [weak self] in
+                    await self?.stopLiveCaptions()
+                }
             }
         }
     }

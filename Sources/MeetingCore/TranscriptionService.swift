@@ -95,6 +95,10 @@ public actor TranscriptionService {
     private var engine: (any ASREngine)?
     private var segmenter: (any SpeechSegmenting)?
 
+    var hasLoadedResources: Bool {
+        engine != nil || segmenter != nil
+    }
+
     public init(paths: Paths) {
         self.dependencies = .live(paths: paths)
     }
@@ -126,102 +130,120 @@ public actor TranscriptionService {
         var audioDuration: TimeInterval = 0
         var resultTracks: [TrackTranscript] = []
 
-        for kind in [TrackKind.mic, .system] {
-            if requestedTracks.contains(kind) {
-                guard let track = meeting.track(kind) else {
-                    throw TranscriptionError.trackMissing(kind)
-                }
-                let audioURL = meetingDirectory.appendingPathComponent(track.fileName)
-                guard FileManager.default.fileExists(atPath: audioURL.path) else {
-                    throw TranscriptionError.audioMissing(audioURL.path)
-                }
-
-                audioDuration += track.durationSeconds
-                progress("\(kind.displayName): hashing audio")
-                let audioHash = try FileHasher.sha256Hex(of: audioURL)
-                let key = cacheKey(audioHash: audioHash, kind: kind, track: track)
-
-                if !force, let cached = loadCachedTrack(key: key, kind: kind) {
-                    cacheHits += 1
-                    progress("\(kind.displayName): cache hit")
-                    resultTracks.append(cached)
-                    continue
-                }
-
-                cacheMisses += 1
-                if engine == nil {
-                    let start = Date()
-                    progress("Loading Parakeet v3 ASR models...")
-                    let newEngine = try await dependencies.makeEngine()
-                    try await newEngine.loadModels(progress: progress)
-                    engine = newEngine
-                    asrLoadSeconds += Date().timeIntervalSince(start)
-                }
-                if segmenter == nil {
-                    let start = Date()
-                    progress("Loading Silero VAD...")
-                    segmenter = try await dependencies.makeSegmenter()
-                    vadLoadSeconds += Date().timeIntervalSince(start)
-                }
-                guard let engine, let segmenter else {
-                    throw TranscriptionError.speechSegmentationFailed(
-                        kind,
-                        "speech engines are unavailable"
-                    )
-                }
-
-                let trackResult = try await transcribeTrack(
-                    kind: kind,
-                    track: track,
-                    audioURL: audioURL,
-                    cacheKey: key,
-                    engine: engine,
-                    segmenter: segmenter,
-                    progress: progress
-                )
-                processingSeconds += trackResult.processingSeconds
-                resultTracks.append(trackResult.transcript)
-            } else if let preserved = existing?.track(kind) {
-                resultTracks.append(preserved)
-            }
-        }
-
-        let peakMemory = MemoryProbe.peakFootprintBytes()
-        let wallTime = Date().timeIntervalSince(wallStart)
-        let metrics = TranscriptMetrics(
-            modelLoadSeconds: asrLoadSeconds + vadLoadSeconds,
-            audioDurationSeconds: audioDuration,
-            processingSeconds: processingSeconds,
-            wallTimeSeconds: wallTime,
-            realTimeFactor: audioDuration > 0 ? processingSeconds / audioDuration : 0,
-            peakMemoryBytes: peakMemory,
-            cacheHits: cacheHits,
-            cacheMisses: cacheMisses
-        )
-
-        let transcript = Transcript(
-            meetingID: meeting.id,
-            meetingTitle: meeting.title,
-            generatedAt: Date(),
-            tracks: resultTracks,
-            metrics: metrics,
-            warnings: resultTracks.flatMap(\.warnings)
-        )
-
         do {
-            try TranscriptStore.write(transcript, to: meetingDirectory)
-        } catch {
-            throw TranscriptionError.transcriptWriteFailed(error.localizedDescription)
-        }
-        progress("Transcript written to \(transcriptURL.path)")
+            for kind in [TrackKind.mic, .system] {
+                try Task.checkCancellation()
+                if requestedTracks.contains(kind) {
+                    guard let track = meeting.track(kind) else {
+                        throw TranscriptionError.trackMissing(kind)
+                    }
+                    let audioURL = meetingDirectory.appendingPathComponent(track.fileName)
+                    guard FileManager.default.fileExists(atPath: audioURL.path) else {
+                        throw TranscriptionError.audioMissing(audioURL.path)
+                    }
 
+                    audioDuration += track.durationSeconds
+                    progress("\(kind.displayName): hashing audio")
+                    let audioHash = try FileHasher.sha256Hex(of: audioURL)
+                    let key = cacheKey(audioHash: audioHash, kind: kind, track: track)
+
+                    if !force, let cached = loadCachedTrack(key: key, kind: kind) {
+                        cacheHits += 1
+                        progress("\(kind.displayName): cache hit")
+                        resultTracks.append(cached)
+                        continue
+                    }
+
+                    cacheMisses += 1
+                    if engine == nil {
+                        try Task.checkCancellation()
+                        let start = Date()
+                        progress("Loading Parakeet v3 ASR models...")
+                        let newEngine = try await dependencies.makeEngine()
+                        do {
+                            try await newEngine.loadModels(progress: progress)
+                        } catch {
+                            await newEngine.unload()
+                            throw error
+                        }
+                        engine = newEngine
+                        asrLoadSeconds += Date().timeIntervalSince(start)
+                    }
+                    if segmenter == nil {
+                        try Task.checkCancellation()
+                        let start = Date()
+                        progress("Loading Silero VAD...")
+                        segmenter = try await dependencies.makeSegmenter()
+                        vadLoadSeconds += Date().timeIntervalSince(start)
+                    }
+                    guard let engine, let segmenter else {
+                        throw TranscriptionError.speechSegmentationFailed(
+                            kind,
+                            "speech engines are unavailable"
+                        )
+                    }
+
+                    let trackResult = try await transcribeTrack(
+                        kind: kind,
+                        track: track,
+                        audioURL: audioURL,
+                        cacheKey: key,
+                        engine: engine,
+                        segmenter: segmenter,
+                        progress: progress
+                    )
+                    processingSeconds += trackResult.processingSeconds
+                    resultTracks.append(trackResult.transcript)
+                } else if let preserved = existing?.track(kind) {
+                    resultTracks.append(preserved)
+                }
+            }
+
+            try Task.checkCancellation()
+
+            let peakMemory = MemoryProbe.peakFootprintBytes()
+            let wallTime = Date().timeIntervalSince(wallStart)
+            let metrics = TranscriptMetrics(
+                modelLoadSeconds: asrLoadSeconds + vadLoadSeconds,
+                audioDurationSeconds: audioDuration,
+                processingSeconds: processingSeconds,
+                wallTimeSeconds: wallTime,
+                realTimeFactor: audioDuration > 0 ? processingSeconds / audioDuration : 0,
+                peakMemoryBytes: peakMemory,
+                cacheHits: cacheHits,
+                cacheMisses: cacheMisses
+            )
+
+            let transcript = Transcript(
+                meetingID: meeting.id,
+                meetingTitle: meeting.title,
+                generatedAt: Date(),
+                tracks: resultTracks,
+                metrics: metrics,
+                warnings: resultTracks.flatMap(\.warnings)
+            )
+
+            do {
+                try TranscriptStore.write(transcript, to: meetingDirectory)
+            } catch {
+                throw TranscriptionError.transcriptWriteFailed(error.localizedDescription)
+            }
+            progress("Transcript written to \(transcriptURL.path)")
+
+            await unloadResources()
+            return TranscriptionResult(transcript: transcript, transcriptURL: transcriptURL)
+        } catch {
+            await unloadResources()
+            throw error
+        }
+    }
+
+    private func unloadResources() async {
         if let engine {
             await engine.unload()
         }
         engine = nil
         segmenter = nil
-
-        return TranscriptionResult(transcript: transcript, transcriptURL: transcriptURL)
     }
 
     private func transcribeTrack(
@@ -257,6 +279,7 @@ public actor TranscriptionService {
             )
         }
 
+        try Task.checkCancellation()
         progress("\(kind.displayName): segmenting speech")
         let rawSegments: [SpeechSegment]
         do {
@@ -264,6 +287,8 @@ public actor TranscriptionService {
                 in: samples,
                 config: .meeting
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw TranscriptionError.speechSegmentationFailed(
                 kind,
@@ -289,6 +314,7 @@ public actor TranscriptionService {
         }
 
         for (index, segment) in speechSegments.enumerated() {
+            try Task.checkCancellation()
             progress("\(kind.displayName): chunk \(index + 1)/\(chunkCount)")
             let startSample = max(
                 0,
@@ -337,6 +363,8 @@ public actor TranscriptionService {
                 } else {
                     words.append(contentsOf: chunkWords)
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 chunkFailures += 1
                 trackWarnings.append(

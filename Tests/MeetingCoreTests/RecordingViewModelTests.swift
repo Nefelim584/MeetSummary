@@ -205,6 +205,99 @@ struct RecordingViewModelTests {
         #expect(viewModel.consumeFinishedMeetingID() == activeID)
     }
 
+    @Test func failedStartStopsAndUnloadsSlowLiveCaptionEngine() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let mic = StubCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let system = StubCapture(firstHostTime: 1_000, frameCount: 48_000)
+        system.startError = StubError()
+        let session = makeSession(root: root, mic: mic, system: system)
+
+        let engine = StubLiveASREngine(loadDelayMilliseconds: 80)
+        let holder = LiveServiceHolder()
+        let viewModel = RecordingViewModel(
+            session: session,
+            isLiveCaptionsEnabled: { true },
+            makeLiveService: {
+                let service = LiveCaptionService(
+                    dependencies: LiveCaptionDependencies(
+                        makeEngine: { engine },
+                        resample: { samples, _, _ in samples }
+                    )
+                )
+                holder.set(service)
+                return service
+            },
+            liveModelsAvailable: { true },
+            currentMicrophoneStatus: { .authorized },
+            currentSystemAudioStatus: { .authorized }
+        )
+
+        await viewModel.startAndWait()
+
+        // Either start was cancelled before creating the engine, or the loaded engine was unloaded.
+        #expect(engine.loadCount == 0 || engine.unloadCount >= 1)
+        #expect(holder.value?.currentStatus == .stopped)
+    }
+
+    @Test func interruptionStopsAndUnloadsLiveCaptionEngine() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let mic = StubCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let system = StubCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let micCallbacks = CallbackHolder()
+        let session = RecordingSession(
+            paths: makePaths(root: root),
+            micFactory: { _, callbacks in
+                micCallbacks.set(callbacks)
+                return mic
+            },
+            systemFactory: { _, _ in system },
+            availableDiskBytes: { _ in 10_000_000_000 },
+            requestMicrophonePermission: { .authorized },
+            requestSystemAudioPermission: { .authorized }
+        )
+
+        let engine = StubLiveASREngine(loadDelayMilliseconds: 0)
+        let holder = LiveServiceHolder()
+        let viewModel = RecordingViewModel(
+            session: session,
+            isLiveCaptionsEnabled: { true },
+            makeLiveService: {
+                let service = LiveCaptionService(
+                    dependencies: LiveCaptionDependencies(
+                        makeEngine: { engine },
+                        resample: { samples, _, _ in samples }
+                    )
+                )
+                holder.set(service)
+                return service
+            },
+            liveModelsAvailable: { true },
+            currentMicrophoneStatus: { .authorized },
+            currentSystemAudioStatus: { .authorized }
+        )
+
+        await viewModel.startAndWait()
+        let readyDeadline = Date().addingTimeInterval(2)
+        while holder.value?.currentStatus != .listening && Date() < readyDeadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(engine.loadCount == 1)
+        #expect(engine.unloadCount == 0)
+
+        micCallbacks.value?.interruption("Output device disconnected.")
+
+        let stopDeadline = Date().addingTimeInterval(2)
+        while engine.unloadCount == 0 && Date() < stopDeadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(engine.unloadCount == 1)
+        #expect(holder.value?.currentStatus == .stopped)
+    }
+
     private func makeSession(
         root: URL,
         mic: StubCapture,
@@ -306,4 +399,59 @@ private final class StubCapture: AudioCapturing, @unchecked Sendable {
 
     func stop() {}
     func finish() throws {}
+}
+
+private final class LiveServiceHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var service: LiveCaptionService?
+
+    func set(_ value: LiveCaptionService) {
+        lock.withLock { service = value }
+    }
+
+    var value: LiveCaptionService? {
+        lock.withLock { service }
+    }
+}
+
+private final class StubLiveASREngine: ASREngine, @unchecked Sendable {
+    nonisolated let descriptor = ASREngineDescriptor(
+        engine: "stub-live",
+        modelVersion: "test",
+        modelPath: "/tmp/stub-live",
+        sampleRate: 16_000
+    )
+
+    private let loadDelayMilliseconds: Int
+    private let lock = NSLock()
+    private var _loadCount = 0
+    private var _unloadCount = 0
+
+    init(loadDelayMilliseconds: Int) {
+        self.loadDelayMilliseconds = loadDelayMilliseconds
+    }
+
+    var loadCount: Int { lock.withLock { _loadCount } }
+    var unloadCount: Int { lock.withLock { _unloadCount } }
+
+    func loadModels(progress: @escaping @Sendable (String) -> Void) async throws {
+        lock.withLock { _loadCount += 1 }
+        if loadDelayMilliseconds > 0 {
+            try await Task.sleep(for: .milliseconds(loadDelayMilliseconds))
+        }
+    }
+
+    func transcribe(samples: [Float], source: TrackKind) async throws -> ASRChunkResult {
+        ASRChunkResult(
+            text: "",
+            tokens: [],
+            confidence: 0,
+            processingTime: 0,
+            audioDuration: Double(samples.count) / 16_000
+        )
+    }
+
+    func unload() async {
+        lock.withLock { _unloadCount += 1 }
+    }
 }

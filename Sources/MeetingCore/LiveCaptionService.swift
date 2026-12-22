@@ -127,20 +127,33 @@ public final class LiveCaptionService: @unchecked Sendable {
         }
         guard !alreadyRunning else { return }
 
+        if Task.isCancelled {
+            lock.withLock {
+                running = false
+                status = .stopped
+            }
+            emit(.status(.stopped))
+            return
+        }
+
         emit(.status(.loading("Loading live ASR…")))
         emit(.metrics(.zero))
 
+        var createdEngine: (any ASREngine)?
         do {
             let engine = try await dependencies.makeEngine()
+            createdEngine = engine
             try await engine.loadModels { [weak self] message in
                 self?.updateLoadingStatus(message)
             }
 
             let shouldStop = lock.withLock { () -> Bool in
-                let stop = stopRequested || !running
+                let stop = stopRequested || !running || Task.isCancelled
                 if !stop {
                     self.engine = engine
                     status = .listening
+                } else {
+                    running = false
                 }
                 return stop
             }
@@ -155,6 +168,18 @@ public final class LiveCaptionService: @unchecked Sendable {
             emit(.status(.listening))
             startRunLoop()
         } catch {
+            if let createdEngine {
+                await createdEngine.unload()
+            }
+            let cancelled = Task.isCancelled || (error is CancellationError) || lock.withLock { stopRequested }
+            if cancelled {
+                lock.withLock {
+                    running = false
+                    status = .stopped
+                }
+                emit(.status(.stopped))
+                return
+            }
             lock.withLock {
                 running = false
                 status = .failed(error.localizedDescription)

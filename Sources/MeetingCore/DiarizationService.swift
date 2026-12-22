@@ -91,6 +91,10 @@ public actor DiarizationService {
     private let dependencies: DiarizationDependencies
     private var engine: (any DiarizationEngine)?
 
+    var hasLoadedEngine: Bool {
+        engine != nil
+    }
+
     public init(paths: Paths) {
         self.dependencies = .live(paths: paths)
     }
@@ -120,121 +124,140 @@ public actor DiarizationService {
         var modelLoadSeconds: TimeInterval = 0
         var processingSeconds: TimeInterval = 0
         var diarizationEngine: (any DiarizationEngine)?
-        if needsDiarization {
-            let start = Date()
-            let newEngine = try await dependencies.makeEngine()
-            try await newEngine.loadModels(progress: progress)
-            engine = newEngine
-            diarizationEngine = newEngine
-            modelLoadSeconds = Date().timeIntervalSince(start)
-        }
-
-        var updatedTracks: [TrackTranscript] = []
-        var newSpeakers: [SpeakerInfo] = []
-
-        for track in transcript.tracks {
-            let wordsExist = hasWords(track)
-            switch track.kind {
-            case .mic:
-                if options.diarizeMic && !options.oneToOne, wordsExist {
-                    let result = try await diarizeTrack(
-                        track,
-                        meeting: meeting,
-                        engine: diarizationEngine,
-                        prefix: "mic_spk_",
-                        fallbackSpeaker: "mic_spk_0",
-                        progress: progress
-                    )
-                    updatedTracks.append(result.transcript)
-                    newSpeakers.append(contentsOf: result.speakers)
-                    processingSeconds += result.processingSeconds
-                } else {
-                    let fixed = SpeakerAssigner.labelFixed(track, speaker: "me")
-                    updatedTracks.append(fixed)
-                    if wordsExist {
-                        newSpeakers.append(
-                            fixedSpeaker(
-                                "me",
-                                track: .mic,
-                                firstSeen: firstWordStart(fixed)
-                            )
-                        )
-                    }
-                }
-            case .system:
-                if options.oneToOne || !wordsExist {
-                    let fixed = SpeakerAssigner.labelFixed(track, speaker: "them")
-                    updatedTracks.append(fixed)
-                    if wordsExist {
-                        newSpeakers.append(
-                            fixedSpeaker(
-                                "them",
-                                track: .system,
-                                firstSeen: firstWordStart(fixed)
-                            )
-                        )
-                    }
-                } else {
-                    let result = try await diarizeTrack(
-                        track,
-                        meeting: meeting,
-                        engine: diarizationEngine,
-                        prefix: "spk_",
-                        fallbackSpeaker: "spk_0",
-                        progress: progress
-                    )
-                    updatedTracks.append(result.transcript)
-                    newSpeakers.append(contentsOf: result.speakers)
-                    processingSeconds += result.processingSeconds
-                }
-            }
-        }
-
-        var updated = transcript
-        updated.schemaVersion = Transcript.currentSchemaVersion
-        updated.generatedAt = Date()
-        updated.tracks = updatedTracks
-        updated.speakerStats = SpeakerStatsBuilder.stats(from: updated)
-
-        let mic = updated.track(.mic)
-        let system = updated.track(.system)
-        if EchoDetector.suspectsEcho(mic: mic, system: system),
-           !updated.warnings.contains(where: { $0.kind == .echoSuspected }) {
-            updated.warnings.append(
-                TranscriptWarning(
-                    kind: .echoSuspected,
-                    message: "microphone track appears to contain duplicated system audio"
-                )
-            )
-        }
-
-        let uniqueSpeakers = deduplicate(newSpeakers)
-        let existing = SpeakerStore.loadIfPresent(from: directory)
-        let registry = SpeakerStore.merged(
-            existing: existing,
-            meetingID: meeting.id,
-            newSpeakers: uniqueSpeakers
-        )
 
         do {
-            try TranscriptStore.write(updated, to: directory)
-            try SpeakerStore.write(registry, to: directory)
-        } catch {
-            throw DiarizationServiceError.writeFailed(error.localizedDescription)
-        }
+            try Task.checkCancellation()
+            if needsDiarization {
+                let start = Date()
+                let newEngine = try await dependencies.makeEngine()
+                do {
+                    try await newEngine.loadModels(progress: progress)
+                } catch {
+                    await newEngine.unload()
+                    throw error
+                }
+                engine = newEngine
+                diarizationEngine = newEngine
+                modelLoadSeconds = Date().timeIntervalSince(start)
+            }
 
+            var updatedTracks: [TrackTranscript] = []
+            var newSpeakers: [SpeakerInfo] = []
+
+            for track in transcript.tracks {
+                try Task.checkCancellation()
+                let wordsExist = hasWords(track)
+                switch track.kind {
+                case .mic:
+                    if options.diarizeMic && !options.oneToOne, wordsExist {
+                        let result = try await diarizeTrack(
+                            track,
+                            meeting: meeting,
+                            engine: diarizationEngine,
+                            prefix: "mic_spk_",
+                            fallbackSpeaker: "mic_spk_0",
+                            progress: progress
+                        )
+                        updatedTracks.append(result.transcript)
+                        newSpeakers.append(contentsOf: result.speakers)
+                        processingSeconds += result.processingSeconds
+                    } else {
+                        let fixed = SpeakerAssigner.labelFixed(track, speaker: "me")
+                        updatedTracks.append(fixed)
+                        if wordsExist {
+                            newSpeakers.append(
+                                fixedSpeaker(
+                                    "me",
+                                    track: .mic,
+                                    firstSeen: firstWordStart(fixed)
+                                )
+                            )
+                        }
+                    }
+                case .system:
+                    if options.oneToOne || !wordsExist {
+                        let fixed = SpeakerAssigner.labelFixed(track, speaker: "them")
+                        updatedTracks.append(fixed)
+                        if wordsExist {
+                            newSpeakers.append(
+                                fixedSpeaker(
+                                    "them",
+                                    track: .system,
+                                    firstSeen: firstWordStart(fixed)
+                                )
+                            )
+                        }
+                    } else {
+                        let result = try await diarizeTrack(
+                            track,
+                            meeting: meeting,
+                            engine: diarizationEngine,
+                            prefix: "spk_",
+                            fallbackSpeaker: "spk_0",
+                            progress: progress
+                        )
+                        updatedTracks.append(result.transcript)
+                        newSpeakers.append(contentsOf: result.speakers)
+                        processingSeconds += result.processingSeconds
+                    }
+                }
+            }
+
+            try Task.checkCancellation()
+
+            var updated = transcript
+            updated.schemaVersion = Transcript.currentSchemaVersion
+            updated.generatedAt = Date()
+            updated.tracks = updatedTracks
+            updated.speakerStats = SpeakerStatsBuilder.stats(from: updated)
+
+            let mic = updated.track(.mic)
+            let system = updated.track(.system)
+            if EchoDetector.suspectsEcho(mic: mic, system: system),
+               !updated.warnings.contains(where: { $0.kind == .echoSuspected }) {
+                updated.warnings.append(
+                    TranscriptWarning(
+                        kind: .echoSuspected,
+                        message: "microphone track appears to contain duplicated system audio"
+                    )
+                )
+            }
+
+            let uniqueSpeakers = deduplicate(newSpeakers)
+            let existing = SpeakerStore.loadIfPresent(from: directory)
+            let registry = SpeakerStore.merged(
+                existing: existing,
+                meetingID: meeting.id,
+                newSpeakers: uniqueSpeakers
+            )
+
+            do {
+                try TranscriptStore.write(updated, to: directory)
+                try SpeakerStore.write(registry, to: directory)
+            } catch {
+                throw DiarizationServiceError.writeFailed(error.localizedDescription)
+            }
+
+            await unloadResources()
+
+            return DiarizationOutcome(
+                transcript: updated,
+                registry: registry,
+                stats: updated.speakerStats ?? [],
+                modelLoadSeconds: modelLoadSeconds,
+                processingSeconds: processingSeconds
+            )
+        } catch {
+            await unloadResources()
+            throw error
+        }
+    }
+
+    private func unloadResources() async {
         if let engine {
             await engine.unload()
         }
         engine = nil
-
-        return DiarizationOutcome(
-            transcript: updated,
-            registry: registry,
-            stats: updated.speakerStats ?? [],
-            modelLoadSeconds: modelLoadSeconds,
-            processingSeconds: processingSeconds
-        )
     }
 
     private func diarizeTrack(

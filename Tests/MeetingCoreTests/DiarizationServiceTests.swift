@@ -173,6 +173,54 @@ struct DiarizationServiceTests {
         #expect(diarizeCalls == 0)
         #expect(outcome.transcript.warnings.contains { $0.kind == .echoSuspected })
     }
+
+    @Test func unloadsEngineWhenDiarizationFails() async throws {
+        let fake = FakeDiarizationEngine(
+            turns: fixtureTurns,
+            diarizeError: DiarizationEngineError.processingFailed("simulated failure")
+        )
+        let fixture = try makeFixture(fake: fake)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let service = DiarizationService(dependencies: fixture.dependencies)
+
+        do {
+            _ = try await service.diarize(
+                meeting: fixture.meeting,
+                transcript: fixture.transcript,
+                options: DiarizationOptions()
+            )
+            Issue.record("expected processingFailed")
+        } catch is DiarizationEngineError {
+            // expected
+        }
+
+        #expect(await fake.unloadCalls == 1)
+        #expect(await service.hasLoadedEngine == false)
+    }
+
+    @Test func unloadsEngineWhenCancelledMidDiarization() async throws {
+        let fake = FakeDiarizationEngine(
+            turns: fixtureTurns,
+            diarizeError: CancellationError()
+        )
+        let fixture = try makeFixture(fake: fake)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let service = DiarizationService(dependencies: fixture.dependencies)
+
+        do {
+            _ = try await service.diarize(
+                meeting: fixture.meeting,
+                transcript: fixture.transcript,
+                options: DiarizationOptions()
+            )
+            Issue.record("expected CancellationError")
+        } catch is CancellationError {
+            // expected
+        }
+
+        #expect(await fake.unloadCalls == 1)
+        #expect(await service.hasLoadedEngine == false)
+    }
 }
 
 private actor FakeDiarizationEngine: DiarizationEngine {
@@ -183,15 +231,19 @@ private actor FakeDiarizationEngine: DiarizationEngine {
         sampleRate: 16_000
     )
     private let turns: [DiarizationTurn]
+    private let diarizeError: Error?
     private var _loadCalls = 0
     private var _diarizeCalls = 0
+    private var _unloadCalls = 0
 
-    init(turns: [DiarizationTurn]) {
+    init(turns: [DiarizationTurn], diarizeError: Error? = nil) {
         self.turns = turns
+        self.diarizeError = diarizeError
     }
 
     var loadCalls: Int { _loadCalls }
     var diarizeCalls: Int { _diarizeCalls }
+    var unloadCalls: Int { _unloadCalls }
 
     func loadModels(progress: @escaping @Sendable (String) -> Void) async throws {
         _loadCalls += 1
@@ -200,6 +252,9 @@ private actor FakeDiarizationEngine: DiarizationEngine {
 
     func diarize(samples: [Float]) async throws -> DiarizationOutput {
         _diarizeCalls += 1
+        if let diarizeError {
+            throw diarizeError
+        }
         return DiarizationOutput(
             turns: turns,
             speakerCount: Set(turns.map(\.speakerID)).count,
@@ -207,7 +262,9 @@ private actor FakeDiarizationEngine: DiarizationEngine {
         )
     }
 
-    func unload() async {}
+    func unload() async {
+        _unloadCalls += 1
+    }
 }
 
 private struct Fixture {

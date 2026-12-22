@@ -15,6 +15,7 @@ final class AppModel {
     let recording: RecordingViewModel
     let library: MeetingLibrary?
     let queue: ProcessingQueue
+    @ObservationIgnored private let llmServer = LLMServerController()
 
     var meetings: [LibraryMeeting] = []
     var selectedMeetingID: UUID? {
@@ -113,6 +114,10 @@ final class AppModel {
 
     func cancelProcessing() {
         queue.cancel()
+    }
+
+    func terminateLLMServerForExit() {
+        llmServer.terminateImmediately()
     }
 
     func exportSelected() {
@@ -531,52 +536,55 @@ final class AppModel {
         let llmConfig = settings.llmConfig(base: config.llm)
         let client = LLMClient(config: llmConfig)
         var health = await client.health()
-        var controller: LLMServerController?
         var startedByApp = false
-        defer {
-            if startedByApp {
-                controller?.stop()
+
+        do {
+            if !health.isUp, settings.autoStartLLM {
+                Log.info(.llm, "starting local llm for app processing")
+                try llmServer.start(config: llmConfig, logsDirectory: config.paths.logs)
+                startedByApp = true
+                health = await llmServer.waitForHealth(config: llmConfig, timeout: 120)
             }
-        }
+            try Task.checkCancellation()
+            guard health.isUp else {
+                throw ProcessingError.llmUnavailable(
+                    llmConfig.modelsURL.absoluteString,
+                    health.reason ?? "not reachable"
+                )
+            }
 
-        if !health.isUp, settings.autoStartLLM {
-            let server = LLMServerController()
-            controller = server
-            Log.info(.llm, "starting local llm for app processing")
-            try server.start(config: llmConfig, logsDirectory: config.paths.logs)
-            startedByApp = true
-            health = await server.waitForHealth(config: llmConfig, timeout: 120)
-        }
-        guard health.isUp else {
-            throw ProcessingError.llmUnavailable(
-                llmConfig.modelsURL.absoluteString,
-                health.reason ?? "not reachable"
+            queue.update(stage: "Summarizing…", progress: 0.82)
+            let speakers = try? SpeakerStore.load(
+                from: URL(fileURLWithPath: workingMeeting.directory, isDirectory: true)
             )
+            let summaryResult = try await SummaryService(client: client).summarize(
+                meeting: workingMeeting,
+                transcript: diarization.transcript,
+                speakers: speakers,
+                progress: progress
+            )
+            try Task.checkCancellation()
+
+            let directory = URL(fileURLWithPath: workingMeeting.directory, isDirectory: true)
+            try SummaryStore.write(summaryResult.summary, to: directory)
+            try MeetingExportService.writeNotes(meeting: workingMeeting, library: library)
+            queue.update(stage: "Refreshing library…", progress: 0.98)
+            try library.syncFromDisk(recordingsDirectory: config.paths.recordings)
+            reloadMeetings(syncFromDisk: false)
+            Log.info(
+                .app,
+                "processing finished: \(summaryResult.usage.requests) requests, "
+                    + "\(summaryResult.usage.completionTokens) tokens"
+            )
+            if startedByApp {
+                await llmServer.stopAsync()
+            }
+        } catch {
+            if startedByApp {
+                await llmServer.stopAsync()
+            }
+            throw error
         }
-
-        queue.update(stage: "Summarizing…", progress: 0.82)
-        let speakers = try? SpeakerStore.load(
-            from: URL(fileURLWithPath: workingMeeting.directory, isDirectory: true)
-        )
-        let summaryResult = try await SummaryService(client: client).summarize(
-            meeting: workingMeeting,
-            transcript: diarization.transcript,
-            speakers: speakers,
-            progress: progress
-        )
-        try Task.checkCancellation()
-
-        let directory = URL(fileURLWithPath: workingMeeting.directory, isDirectory: true)
-        try SummaryStore.write(summaryResult.summary, to: directory)
-        try MeetingExportService.writeNotes(meeting: workingMeeting, library: library)
-        queue.update(stage: "Refreshing library…", progress: 0.98)
-        try library.syncFromDisk(recordingsDirectory: config.paths.recordings)
-        reloadMeetings(syncFromDisk: false)
-        Log.info(
-            .app,
-            "processing finished: \(summaryResult.usage.requests) requests, "
-                + "\(summaryResult.usage.completionTokens) tokens"
-        )
     }
 }
 
