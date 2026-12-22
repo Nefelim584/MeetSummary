@@ -22,12 +22,13 @@ public struct LiveCaptionDependencies: Sendable {
             ASRModelInfo.modelFolderName,
             isDirectory: true
         )
+        let resampler = LiveCaptionResampler()
         return LiveCaptionDependencies(
             makeEngine: {
                 ParakeetUltraEngine(modelDirectory: modelDirectory)
             },
             resample: { samples, sourceRate, targetRate in
-                try LiveCaptionResampler.resample(
+                try resampler.resample(
                     samples,
                     sourceRate: sourceRate,
                     targetRate: targetRate
@@ -54,12 +55,11 @@ public final class LiveCaptionService: @unchecked Sendable {
     public let events: AsyncStream<LiveCaptionEvent>
 
     private let eventContinuation: AsyncStream<LiveCaptionEvent>.Continuation
-    private let wakeStream: AsyncStream<Void>
-    private let wakeContinuation: AsyncStream<Void>.Continuation
     private let config: LiveCaptionConfig
     private let dependencies: LiveCaptionDependencies
     private let lock = NSLock()
 
+    private var wakeContinuation: AsyncStream<Void>.Continuation?
     private var buffers: [TrackKind: LiveAudioBuffer]
     private var pending: [TrackKind: LiveCaptionSegment] = [:]
     private var finalizedText: [TrackKind: String] = [:]
@@ -84,12 +84,6 @@ public final class LiveCaptionService: @unchecked Sendable {
         }
         self.eventContinuation = eventContinuation
 
-        var wakeContinuation: AsyncStream<Void>.Continuation!
-        self.wakeStream = AsyncStream(bufferingPolicy: .bufferingNewest(1)) {
-            wakeContinuation = $0
-        }
-        self.wakeContinuation = wakeContinuation
-
         self.buffers = Dictionary(uniqueKeysWithValues: TrackKind.allCases.map {
             ($0, LiveAudioBuffer(
                 sampleRate: config.sourceSampleRate,
@@ -100,7 +94,7 @@ public final class LiveCaptionService: @unchecked Sendable {
 
     deinit {
         eventContinuation.finish()
-        wakeContinuation.finish()
+        wakeContinuation?.finish()
     }
 
     public var currentStatus: LiveCaptionStatus {
@@ -116,12 +110,13 @@ public final class LiveCaptionService: @unchecked Sendable {
             guard !running else { return true }
             running = true
             stopRequested = false
+            warnedSampleRate = false
             status = .loading("Loading live ASR…")
             metrics = .zero
             pending.removeAll()
             finalizedText.removeAll()
             for track in TrackKind.allCases {
-                buffers[track]?.removeAll()
+                buffers[track]?.reset()
             }
             return false
         }
@@ -190,17 +185,20 @@ public final class LiveCaptionService: @unchecked Sendable {
     }
 
     public func stop() async {
-        let result = lock.withLock { () -> (didStop: Bool, task: Task<Void, Never>?) in
-            guard running else { return (false, nil) }
+        let result = lock.withLock {
+            () -> (didStop: Bool, task: Task<Void, Never>?, wake: AsyncStream<Void>.Continuation?) in
+            guard running else { return (false, nil, nil) }
             running = false
             stopRequested = true
             let task = runTask
             runTask = nil
-            return (true, task)
+            let wake = wakeContinuation
+            wakeContinuation = nil
+            return (true, task, wake)
         }
         guard result.didStop else { return }
 
-        wakeContinuation.yield(())
+        result.wake?.finish()
         result.task?.cancel()
         await result.task?.value
 
@@ -228,6 +226,9 @@ public final class LiveCaptionService: @unchecked Sendable {
 
         let outcome = lock.withLock { () -> EnqueueOutcome in
             guard running else { return .ignored }
+            if case .paused = status {
+                return .ignored
+            }
             guard abs(sampleRate - config.sourceSampleRate) < 1 else {
                 let warn = !warnedSampleRate
                 warnedSampleRate = true
@@ -244,7 +245,7 @@ public final class LiveCaptionService: @unchecked Sendable {
                 metrics.chunksDropped += 1
             }
             let ready = (buffers[track]?.count ?? 0) >= config.windowSamples
-            return .enqueued(dropped: dropped, ready: ready)
+            return .enqueued(dropped: dropped, ready: ready, wake: ready ? wakeContinuation : nil)
         }
 
         switch outcome {
@@ -257,13 +258,11 @@ public final class LiveCaptionService: @unchecked Sendable {
                         + "got \(Int(sampleRate)) Hz"
                 ))
             }
-        case .enqueued(let dropped, let ready):
+        case .enqueued(let dropped, _, let wake):
             if dropped > 0 {
                 emitMetrics()
             }
-            if ready {
-                wakeContinuation.yield(())
-            }
+            wake?.yield(())
         }
     }
 
@@ -272,7 +271,7 @@ public final class LiveCaptionService: @unchecked Sendable {
     private enum EnqueueOutcome {
         case ignored
         case rateMismatch(warn: Bool)
-        case enqueued(dropped: Int, ready: Bool)
+        case enqueued(dropped: Int, ready: Bool, wake: AsyncStream<Void>.Continuation?)
     }
 
     private struct Job {
@@ -287,28 +286,40 @@ public final class LiveCaptionService: @unchecked Sendable {
         let existing = lock.withLock { runTask }
         guard existing == nil else { return }
 
+        var freshContinuation: AsyncStream<Void>.Continuation!
+        let freshStream = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) {
+            freshContinuation = $0
+        }
+
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.runLoop()
+            await self.runLoop(wakeStream: freshStream)
         }
 
         let shouldCancel = lock.withLock { () -> Bool in
             guard runTask == nil, running, !stopRequested else { return true }
+            wakeContinuation?.finish()
+            wakeContinuation = freshContinuation
             runTask = task
             return false
         }
         if shouldCancel {
+            freshContinuation.finish()
             task.cancel()
         }
     }
 
-    private func runLoop() async {
+    private func runLoop(wakeStream: AsyncStream<Void>) async {
         var iterator = wakeStream.makeAsyncIterator()
 
         while !Task.isCancelled {
             if let reason = dependencies.pauseReason() {
-                setStatus(.paused(reason))
-                _ = await iterator.next()
+                pauseAndClearBuffers(reason: reason)
+                do {
+                    try await Task.sleep(for: .milliseconds(500))
+                } catch {
+                    break
+                }
                 continue
             }
             if case .paused = currentStatus {
@@ -318,8 +329,25 @@ public final class LiveCaptionService: @unchecked Sendable {
             if let job = nextJob() {
                 await process(job)
             } else {
-                _ = await iterator.next()
+                guard await iterator.next() != nil else { break }
             }
+        }
+    }
+
+    private func pauseAndClearBuffers(reason: String) {
+        let changed = lock.withLock { () -> Bool in
+            let newStatus = LiveCaptionStatus.paused(reason)
+            let didChange = status != newStatus
+            status = newStatus
+            for track in TrackKind.allCases {
+                buffers[track]?.clearSamples()
+            }
+            metrics.bufferedSeconds = 0
+            return didChange
+        }
+        if changed {
+            emit(.status(.paused(reason)))
+            emitMetrics()
         }
     }
 
@@ -557,8 +585,19 @@ public final class LiveCaptionService: @unchecked Sendable {
     }
 }
 
-enum LiveCaptionResampler {
-    static func resample(
+final class LiveCaptionResampler: @unchecked Sendable {
+    private struct Cache {
+        let sourceRate: Double
+        let targetRate: Int
+        let inputFormat: AVAudioFormat
+        let outputFormat: AVAudioFormat
+        let converter: AVAudioConverter
+    }
+
+    private let lock = NSLock()
+    private var cache: Cache?
+
+    func resample(
         _ samples: [Float],
         sourceRate: Double,
         targetRate: Int
@@ -567,6 +606,74 @@ enum LiveCaptionResampler {
         if Int(sourceRate.rounded()) == targetRate {
             return samples
         }
+
+        return try lock.withLock {
+            let active = try cachedConverter(sourceRate: sourceRate, targetRate: targetRate)
+            active.converter.reset()
+
+            guard
+                let inputBuffer = AVAudioPCMBuffer(
+                    pcmFormat: active.inputFormat,
+                    frameCapacity: AVAudioFrameCount(samples.count)
+                ),
+                let inputChannel = inputBuffer.floatChannelData?[0]
+            else {
+                throw LiveCaptionError.resampleFormat
+            }
+            inputBuffer.frameLength = AVAudioFrameCount(samples.count)
+            samples.withUnsafeBufferPointer { source in
+                guard let base = source.baseAddress else { return }
+                inputChannel.update(from: base, count: source.count)
+            }
+
+            let ratio = Double(targetRate) / sourceRate
+            let expectedFrames = Int(ceil(Double(samples.count) * ratio))
+            let chunkCapacity = AVAudioFrameCount(max(1_024, expectedFrames + 64))
+            var output: [Float] = []
+            output.reserveCapacity(expectedFrames + 64)
+
+            var supplied = false
+            while true {
+                guard let outputBuffer = AVAudioPCMBuffer(
+                    pcmFormat: active.outputFormat,
+                    frameCapacity: chunkCapacity
+                ) else {
+                    throw LiveCaptionError.resampleFormat
+                }
+
+                var conversionError: NSError?
+                let status = active.converter.convert(to: outputBuffer, error: &conversionError) { _, outStatus in
+                    if supplied {
+                        outStatus.pointee = .endOfStream
+                        return nil
+                    }
+                    supplied = true
+                    outStatus.pointee = .haveData
+                    return inputBuffer
+                }
+
+                if status == .error || conversionError != nil {
+                    throw LiveCaptionError.resampleFormat
+                }
+
+                let frameCount = Int(outputBuffer.frameLength)
+                if frameCount > 0, let outChannel = outputBuffer.floatChannelData?[0] {
+                    output.append(contentsOf: UnsafeBufferPointer(start: outChannel, count: frameCount))
+                }
+                if status == .endOfStream || frameCount == 0 {
+                    break
+                }
+            }
+            return output
+        }
+    }
+
+    private func cachedConverter(sourceRate: Double, targetRate: Int) throws -> Cache {
+        if let cache,
+           abs(cache.sourceRate - sourceRate) < 0.5,
+           cache.targetRate == targetRate {
+            return cache
+        }
         guard
             let inputFormat = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32,
@@ -574,21 +681,25 @@ enum LiveCaptionResampler {
                 channels: 1,
                 interleaved: false
             ),
-            let buffer = AVAudioPCMBuffer(
-                pcmFormat: inputFormat,
-                frameCapacity: AVAudioFrameCount(samples.count)
+            let outputFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: Double(targetRate),
+                channels: 1,
+                interleaved: false
             ),
-            let channel = buffer.floatChannelData?[0]
+            let converter = AVAudioConverter(from: inputFormat, to: outputFormat)
         else {
             throw LiveCaptionError.resampleFormat
         }
-
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { source in
-            guard let base = source.baseAddress else { return }
-            channel.update(from: base, count: source.count)
-        }
-        return try AudioConverter().resampleBuffer(buffer)
+        let fresh = Cache(
+            sourceRate: sourceRate,
+            targetRate: targetRate,
+            inputFormat: inputFormat,
+            outputFormat: outputFormat,
+            converter: converter
+        )
+        self.cache = fresh
+        return fresh
     }
 }
 

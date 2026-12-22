@@ -202,12 +202,12 @@ struct RecordingSessionTests {
         _ = try session.stop()
     }
 
-    @Test func captureStartFailureWritesFailedMetadata() async throws {
+    @Test func captureStartFailureCleansUpAbortedMeetingDirectory() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = makePaths(root: root)
-        let mic = MockCapture(firstHostTime: 1_000, frameCount: 48_000)
-        let system = MockCapture(firstHostTime: 1_000, frameCount: 48_000)
+        let mic = MockCapture(firstHostTime: 1_000, frameCount: 0)
+        let system = MockCapture(firstHostTime: 1_000, frameCount: 0)
         system.startError = CaptureFailure()
         let session = makeSession(paths: paths, mic: mic, system: system)
 
@@ -219,12 +219,11 @@ struct RecordingSessionTests {
         }
         #expect(session.state == .failed)
         #expect(mic.startCount == 1)
+        #expect(mic.stopCount == 1)
         #expect(system.startCount == 1)
 
         let meetings = MeetingMetadataStore.list(in: paths.recordings)
-        #expect(meetings.count == 1)
-        #expect(meetings[0].status == .failed)
-        #expect(meetings[0].error != nil)
+        #expect(meetings.isEmpty)
     }
 
     @Test func stopBeforeStartThrowsInvalidState() {
