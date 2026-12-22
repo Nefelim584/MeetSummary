@@ -33,3 +33,6 @@ Models/
 
 # IDE metadata
 .idea/
+
+# Local audit / fix tracking
+Fix.md
