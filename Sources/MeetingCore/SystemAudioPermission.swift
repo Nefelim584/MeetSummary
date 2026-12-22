@@ -25,37 +25,71 @@ public enum SystemAudioAuthorization: String, Sendable, Codable, CaseIterable {
 /// report the real state. If the SPI disappears, return `.unavailable` and let
 /// the capture path prompt instead of blocking recording.
 public enum SystemAudioPermission {
+    static let serviceName = "kTCCServiceAudioCapture"
+
     public static func current() -> SystemAudioAuthorization {
-        guard let preflight = tcc.preflight else { return .unavailable }
-        switch preflight("kTCCServiceAudioCapture" as CFString, nil) {
-        case 0: return .authorized
-        case 1: return .denied
-        default: return .notDetermined
-        }
+        preflight(using: tcc.preflight)
     }
 
     /// Shows the system prompt when the app has not been decided yet. A denied
     /// app must be enabled in System Settings; TCC does not re-prompt it.
     @discardableResult
     public static func request() async -> SystemAudioAuthorization {
-        let status = current()
-        guard status == .notDetermined else { return status }
-        guard let request = tcc.request else { return .unavailable }
+        await request(currentStatus: current(), using: tcc.request)
+    }
 
-        let granted = await withCheckedContinuation { continuation in
-            request("kTCCServiceAudioCapture" as CFString, nil) { granted in
-                continuation.resume(returning: granted)
+    static func preflight(using spi: Preflight?) -> SystemAudioAuthorization {
+        guard let spi else { return .unavailable }
+        switch spi(serviceName as CFString, nil) {
+        case 0: return .authorized
+        case 1: return .denied
+        default: return .notDetermined
+        }
+    }
+
+    static func request(
+        currentStatus: SystemAudioAuthorization,
+        using spi: Request?
+    ) async -> SystemAudioAuthorization {
+        guard currentStatus == .notDetermined else { return currentStatus }
+        guard let spi else { return .unavailable }
+
+        let granted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let gate = OneShotContinuation(continuation)
+            spi(serviceName as CFString, nil) { rawGranted in
+                gate.resume(returning: rawGranted != 0)
             }
         }
         return granted ? .authorized : .denied
     }
 
-    private typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int
-    private typealias Request = @convention(c) (
+    // TCCAccessPreflight returns a 32-bit C int (TCCAccessPreflightResult).
+    typealias Preflight = @convention(c) (CFString, CFDictionary?) -> CInt
+    // TCCAccessRequest accepts an ObjC block receiving CoreFoundation Boolean (UInt8).
+    typealias RequestCallback = @convention(block) (UInt8) -> Void
+    typealias Request = @convention(c) (
         CFString,
         CFDictionary?,
-        @escaping (Bool) -> Void
+        RequestCallback
     ) -> Void
+
+    private final class OneShotContinuation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Bool, Never>?
+
+        init(_ continuation: CheckedContinuation<Bool, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(returning value: Bool) {
+            let pending: CheckedContinuation<Bool, Never>? = lock.withLock {
+                let current = continuation
+                continuation = nil
+                return current
+            }
+            pending?.resume(returning: value)
+        }
+    }
 
     private struct TCC: @unchecked Sendable {
         private let handle: UnsafeMutableRawPointer?

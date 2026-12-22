@@ -139,6 +139,10 @@ public final class RecordingSession: @unchecked Sendable {
         self.continuation = streamContinuation
     }
 
+    deinit {
+        continuation.finish()
+    }
+
     public func start(
         title: String,
         liveAudio: LiveAudioHandler? = nil

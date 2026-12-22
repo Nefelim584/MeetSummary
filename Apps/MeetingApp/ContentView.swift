@@ -26,7 +26,7 @@ struct ContentView: View {
         .frame(minWidth: 980, minHeight: 640)
         .sheet(isPresented: $showRecording, onDismiss: {
             app.reloadMeetings()
-            if let id = app.recording.lastMeeting?.id {
+            if let id = app.recording.consumeFinishedMeetingID() {
                 app.selectedMeetingID = id
             }
         }) {
@@ -49,8 +49,8 @@ struct ContentView: View {
         } message: {
             Text(app.errorMessage ?? "")
         }
-        .onChange(of: app.recording.lastMeeting?.id) { _, id in
-            guard id != nil else { return }
+        .onChange(of: app.recording.autoDismissToken) { _, _ in
+            guard showRecording else { return }
             showRecording = false
         }
     }

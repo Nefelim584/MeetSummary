@@ -36,6 +36,14 @@ codesign -dvvv "$APP" 2>&1 | grep -E 'Identifier|Signature|TeamIdentifier|Runtim
 
 codesign --verify --deep --strict --verbose=2 "$APP"
 
+ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null || true)"
+AUDIO_INPUT="$(printf '%s' "$ENTITLEMENTS" | plutil -extract 'com\.apple\.security\.device\.audio-input' raw - 2>/dev/null || true)"
+if [[ "$AUDIO_INPUT" != "true" ]]; then
+  echo "ERROR: com.apple.security.device.audio-input entitlement is missing or not true." >&2
+  exit 1
+fi
+echo "Entitlements: com.apple.security.device.audio-input=true"
+
 if spctl -a -vv "$APP" >/tmp/meetsummary-spctl.txt 2>&1; then
   echo "Gatekeeper: accepted"
 else

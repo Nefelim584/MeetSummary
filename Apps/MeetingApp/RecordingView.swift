@@ -56,6 +56,9 @@ struct RecordingView: View {
         .padding(24)
         .frame(minWidth: 620, minHeight: 520)
         .background(AppBackground())
+        .onAppear {
+            model.prepareNewRecording()
+        }
     }
 
     private var header: some View {
@@ -120,7 +123,8 @@ struct RecordingView: View {
         }
 
         if model.state == .finished || model.state == .failed {
-            Button(model.lastMeeting == nil ? "Close" : "Done — Open Meeting") {
+            let canOpen = model.state == .finished && model.lastMeeting != nil
+            Button(canOpen ? "Done — Open Meeting" : "Close") {
                 dismiss()
             }
             .keyboardShortcut(.defaultAction)

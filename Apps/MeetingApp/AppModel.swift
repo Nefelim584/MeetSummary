@@ -42,7 +42,7 @@ final class AppModel {
         )
         self.recording = RecordingViewModel(
             session: session,
-            settings: settings,
+            isLiveCaptionsEnabled: { settings.liveCaptionsEnabled },
             makeLiveService: {
                 LiveCaptionService(dependencies: liveDependencies)
             },
