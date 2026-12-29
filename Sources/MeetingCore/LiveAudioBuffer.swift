@@ -23,6 +23,10 @@ struct LiveAudioBuffer {
         Double(startSampleIndex) / sampleRate
     }
 
+    var endSampleIndex: Int {
+        startSampleIndex + count
+    }
+
     /// Appends new samples and drops the oldest ones above `maxSamples`.
     /// Returns the number of dropped samples.
     @discardableResult
@@ -84,6 +88,36 @@ struct LiveAudioBuffer {
             }
             initializedCount = requested
         }
+    }
+
+    /// Returns the available subrange overlapping `[requestedStart, requestedStart + requestedCount)`.
+    func slice(
+        fromSampleIndex requestedStart: Int,
+        count requestedCount: Int
+    ) -> (samples: [Float], startSampleIndex: Int)? {
+        guard requestedCount > 0, count > 0 else { return nil }
+        let availableStart = startSampleIndex
+        let availableEnd = startSampleIndex + count
+        let lo = max(requestedStart, availableStart)
+        let hi = min(requestedStart + requestedCount, availableEnd)
+        let length = hi - lo
+        guard length > 0 else { return nil }
+
+        let offset = lo - availableStart
+        let startPos = (head + offset) % maxSamples
+        let firstPart = min(length, maxSamples - startPos)
+        let secondPart = length - firstPart
+        let samples = [Float](unsafeUninitializedCapacity: length) { dst, initializedCount in
+            storage.withUnsafeBufferPointer { src in
+                guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return }
+                dstBase.initialize(from: srcBase.advanced(by: startPos), count: firstPart)
+                if secondPart > 0 {
+                    dstBase.advanced(by: firstPart).initialize(from: srcBase, count: secondPart)
+                }
+            }
+            initializedCount = length
+        }
+        return (samples, lo)
     }
 
     mutating func discard(_ requested: Int) {

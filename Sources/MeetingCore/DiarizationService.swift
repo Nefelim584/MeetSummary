@@ -281,7 +281,7 @@ public actor DiarizationService {
         }
 
         progress("Diarizing \(track.kind.displayName)...")
-        let samples: [Float]
+        var samples: [Float]
         do {
             samples = try dependencies.convertAudio(audioURL)
         } catch {
@@ -289,6 +289,23 @@ public actor DiarizationService {
         }
         guard !samples.isEmpty else {
             throw DiarizationServiceError.invalidAudio("empty audio track")
+        }
+
+        if track.kind == .mic, let systemTrack = meeting.track(.system) {
+            let systemURL = URL(fileURLWithPath: meeting.directory, isDirectory: true)
+                .appendingPathComponent(systemTrack.fileName)
+            if FileManager.default.fileExists(atPath: systemURL.path),
+               let refSamples = try? dependencies.convertAudio(systemURL),
+               !refSamples.isEmpty {
+                let aec = AcousticEchoCanceller.cancelEcho(
+                    mic: samples,
+                    reference: refSamples,
+                    micOffsetSeconds: meetingTrack.startOffsetSeconds,
+                    referenceOffsetSeconds: systemTrack.startOffsetSeconds,
+                    sampleRate: Double(ASRModelInfo.sampleRate)
+                )
+                samples = aec.samples
+            }
         }
 
         let output = try await engine.diarize(samples: samples)

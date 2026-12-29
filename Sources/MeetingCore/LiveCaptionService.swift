@@ -61,6 +61,7 @@ public final class LiveCaptionService: @unchecked Sendable {
 
     private var wakeContinuation: AsyncStream<Void>.Continuation?
     private var buffers: [TrackKind: LiveAudioBuffer]
+    private var systemHistory: LiveAudioBuffer
     private var pending: [TrackKind: LiveCaptionSegment] = [:]
     private var finalizedText: [TrackKind: String] = [:]
     private var engine: (any ASREngine)?
@@ -90,6 +91,14 @@ public final class LiveCaptionService: @unchecked Sendable {
                 maxSamples: config.maxBufferSamples
             ))
         })
+        let historySamples = max(
+            config.maxBufferSamples,
+            Int((15.0 * config.sourceSampleRate).rounded())
+        )
+        self.systemHistory = LiveAudioBuffer(
+            sampleRate: config.sourceSampleRate,
+            maxSamples: historySamples
+        )
     }
 
     deinit {
@@ -118,6 +127,7 @@ public final class LiveCaptionService: @unchecked Sendable {
             for track in TrackKind.allCases {
                 buffers[track]?.reset()
             }
+            systemHistory.reset()
             return false
         }
         guard !alreadyRunning else { return }
@@ -240,6 +250,9 @@ public final class LiveCaptionService: @unchecked Sendable {
                 dropped = buffer.append(samples)
                 buffers[track] = buffer
             }
+            if track == .system {
+                systemHistory.append(samples)
+            }
             if dropped > 0 {
                 metrics.droppedSamples += dropped
                 metrics.chunksDropped += 1
@@ -280,6 +293,8 @@ public final class LiveCaptionService: @unchecked Sendable {
         let startTime: TimeInterval
         let endTime: TimeInterval
         let windowSamples: Int
+        let referenceSamples: [Float]?
+        let referenceStartTime: TimeInterval
     }
 
     private func startRunLoop() {
@@ -342,6 +357,7 @@ public final class LiveCaptionService: @unchecked Sendable {
             for track in TrackKind.allCases {
                 buffers[track]?.clearSamples()
             }
+            systemHistory.clearSamples()
             metrics.bufferedSeconds = 0
             return didChange
         }
@@ -373,12 +389,27 @@ public final class LiveCaptionService: @unchecked Sendable {
                 return nil
             }
 
+            var refSamples: [Float]?
+            var refStartTime: TimeInterval = 0
+            if track == .mic, systemHistory.count > 0 {
+                let marginSamples = Int((0.5 * config.sourceSampleRate).rounded())
+                if let slice = systemHistory.slice(
+                    fromSampleIndex: buffer.startSampleIndex - marginSamples,
+                    count: config.windowSamples + marginSamples * 2
+                ) {
+                    refSamples = slice.samples
+                    refStartTime = Double(slice.startSampleIndex) / config.sourceSampleRate
+                }
+            }
+
             return Job(
                 track: track,
                 samples: samples,
                 startTime: buffer.startTime,
                 endTime: buffer.startTime + config.windowSeconds,
-                windowSamples: config.windowSamples
+                windowSamples: config.windowSamples,
+                referenceSamples: refSamples,
+                referenceStartTime: refStartTime
             )
         }
     }
@@ -404,7 +435,25 @@ public final class LiveCaptionService: @unchecked Sendable {
             return
         }
 
-        if Self.rms(resampled) < config.minSpeechRMS {
+        var speechSamples = resampled
+        if job.track == .mic, let rawReference = job.referenceSamples, !rawReference.isEmpty {
+            if let resampledRef = try? dependencies.resample(
+                rawReference,
+                config.sourceSampleRate,
+                config.targetSampleRate
+            ), !resampledRef.isEmpty {
+                let aec = AcousticEchoCanceller.cancelEcho(
+                    mic: speechSamples,
+                    reference: resampledRef,
+                    micOffsetSeconds: job.startTime,
+                    referenceOffsetSeconds: job.referenceStartTime,
+                    sampleRate: Double(config.targetSampleRate)
+                )
+                speechSamples = aec.samples
+            }
+        }
+
+        if Self.rms(speechSamples) < config.minSpeechRMS {
             finalizePending(track: job.track)
             advance(job, samples: job.windowSamples)
             emitMetrics()
@@ -419,7 +468,7 @@ public final class LiveCaptionService: @unchecked Sendable {
 
         let startedAt = Date()
         do {
-            let result = try await engine.transcribe(samples: resampled, source: job.track)
+            let result = try await engine.transcribe(samples: speechSamples, source: job.track)
             let latency = Date().timeIntervalSince(startedAt)
             advance(job, samples: config.advanceSamples)
 

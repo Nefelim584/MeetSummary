@@ -96,7 +96,10 @@ Then relaunch the app and grant Microphone and System Audio Recording. Do not us
 - Refuse to start with less than **1 GiB** free space.
 - WAV data is limited to the 4 GB RIFF size; longer sessions must be split in a later phase.
 - The system track must negotiate 48 kHz; otherwise capture fails explicitly.
-- Headphones are required for the v1 quality gate to avoid echo and duplicate system audio.
+- Raw `mic.wav` and `system.wav` are saved untouched on disk. Reference-based acoustic echo
+  cancellation (`AcousticEchoCanceller`) uses `system.wav` (and the live system stream) to cancel
+  speaker bleed from the microphone track during live captions, transcription, and mic diarization.
+  Headphones still give the cleanest separation during simultaneous overlapping speech.
 - The microphone track is assumed to be one speaker (`me`). A shared-room microphone records every
   local voice without separating them; use headphones per participant and `--diarize-mic` for
   several people on one mic (not exposed in the app yet). See `docs/diarization.md`.

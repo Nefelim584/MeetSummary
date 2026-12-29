@@ -129,6 +129,8 @@ public actor TranscriptionService {
         var cacheMisses = 0
         var audioDuration: TimeInterval = 0
         var resultTracks: [TrackTranscript] = []
+        var cachedSystemHash: String?
+        var cachedSystemSamples: [Float]?
 
         do {
             for kind in [TrackKind.mic, .system] {
@@ -144,8 +146,42 @@ public actor TranscriptionService {
 
                     audioDuration += track.durationSeconds
                     progress("\(kind.displayName): hashing audio")
-                    let audioHash = try FileHasher.sha256Hex(of: audioURL)
-                    let key = cacheKey(audioHash: audioHash, kind: kind, track: track)
+                    let audioHash: String
+                    if kind == .system, let existingHash = cachedSystemHash {
+                        audioHash = existingHash
+                    } else {
+                        audioHash = try FileHasher.sha256Hex(of: audioURL)
+                        if kind == .system {
+                            cachedSystemHash = audioHash
+                        }
+                    }
+
+                    var referenceContext: EchoReferenceContext?
+                    if kind == .mic, let systemTrack = meeting.track(.system) {
+                        let systemURL = meetingDirectory.appendingPathComponent(systemTrack.fileName)
+                        if FileManager.default.fileExists(atPath: systemURL.path) {
+                            let sysHash: String
+                            if let existingHash = cachedSystemHash {
+                                sysHash = existingHash
+                            } else {
+                                sysHash = try FileHasher.sha256Hex(of: systemURL)
+                                cachedSystemHash = sysHash
+                            }
+                            referenceContext = EchoReferenceContext(
+                                track: systemTrack,
+                                url: systemURL,
+                                audioHash: sysHash
+                            )
+                        }
+                    }
+
+                    let key = cacheKey(
+                        audioHash: audioHash,
+                        kind: kind,
+                        track: track,
+                        referenceHash: referenceContext?.audioHash,
+                        referenceOffset: referenceContext?.track.startOffsetSeconds
+                    )
 
                     if !force, let cached = loadCachedTrack(key: key, kind: kind) {
                         cacheHits += 1
@@ -183,10 +219,35 @@ public actor TranscriptionService {
                         )
                     }
 
+                    let preloadedSamples: [Float]? = kind == .system ? cachedSystemSamples : nil
+                    let referenceSamples: [Float]?
+                    if let referenceContext {
+                        if let existingSamples = cachedSystemSamples {
+                            referenceSamples = existingSamples
+                        } else {
+                            do {
+                                let decoded = try dependencies.convertAudio(referenceContext.url)
+                                cachedSystemSamples = decoded
+                                referenceSamples = decoded
+                            } catch {
+                                Log.warn(
+                                    .asr,
+                                    "skipping mic AEC: could not read system audio: \(error.localizedDescription)"
+                                )
+                                referenceSamples = nil
+                            }
+                        }
+                    } else {
+                        referenceSamples = nil
+                    }
+
                     let trackResult = try await transcribeTrack(
                         kind: kind,
                         track: track,
                         audioURL: audioURL,
+                        preloadedSamples: preloadedSamples,
+                        referenceSamples: referenceSamples,
+                        referenceOffsetSeconds: referenceContext?.track.startOffsetSeconds,
                         cacheKey: key,
                         engine: engine,
                         segmenter: segmenter,
@@ -250,20 +311,50 @@ public actor TranscriptionService {
         kind: TrackKind,
         track: AudioTrackMetadata,
         audioURL: URL,
+        preloadedSamples: [Float]?,
+        referenceSamples: [Float]?,
+        referenceOffsetSeconds: TimeInterval?,
         cacheKey: String,
         engine: any ASREngine,
         segmenter: any SpeechSegmenting,
         progress: @escaping @Sendable (String) -> Void
     ) async throws -> TrackTranscription {
-        progress("\(kind.displayName): converting to 16 kHz mono")
-        let samples: [Float]
-        do {
-            samples = try dependencies.convertAudio(audioURL)
-        } catch {
-            throw TranscriptionError.invalidAudio(error.localizedDescription)
+        var samples: [Float]
+        if let preloadedSamples {
+            samples = preloadedSamples
+        } else {
+            progress("\(kind.displayName): converting to 16 kHz mono")
+            do {
+                samples = try dependencies.convertAudio(audioURL)
+            } catch {
+                throw TranscriptionError.invalidAudio(error.localizedDescription)
+            }
         }
         guard !samples.isEmpty else {
             throw TranscriptionError.invalidAudio("empty audio track")
+        }
+
+        if kind == .mic, let referenceSamples, !referenceSamples.isEmpty {
+            progress("\(kind.displayName): cancelling system echo")
+            let aec = AcousticEchoCanceller.cancelEcho(
+                mic: samples,
+                reference: referenceSamples,
+                micOffsetSeconds: track.startOffsetSeconds,
+                referenceOffsetSeconds: referenceOffsetSeconds ?? 0,
+                sampleRate: Double(ASRModelInfo.sampleRate)
+            )
+            if aec.echoDetected {
+                Log.info(
+                    .asr,
+                    String(
+                        format: "mic AEC applied: delay=%.1fms psr=%.1f erle=%.1fdB",
+                        aec.estimatedDelaySeconds * 1000,
+                        aec.couplingPSR,
+                        aec.erleDB
+                    )
+                )
+            }
+            samples = aec.samples
         }
 
         let duration = Double(samples.count) / Double(ASRModelInfo.sampleRate)
@@ -442,9 +533,11 @@ public actor TranscriptionService {
     private func cacheKey(
         audioHash: String,
         kind: TrackKind,
-        track: AudioTrackMetadata
+        track: AudioTrackMetadata,
+        referenceHash: String?,
+        referenceOffset: TimeInterval?
     ) -> String {
-        let config = [
+        var components = [
             ASRModelInfo.engineName,
             ASRModelInfo.modelVersion,
             dependencies.modelDirectory.path,
@@ -452,7 +545,13 @@ public actor TranscriptionService {
             kind.rawValue,
             String(format: "%.6f", track.startOffsetSeconds),
             "transcript-v1",
-        ].joined(separator: "|")
+        ]
+        if let referenceHash {
+            components.append("aec-v1")
+            components.append(referenceHash)
+            components.append(String(format: "%.6f", referenceOffset ?? 0))
+        }
+        let config = components.joined(separator: "|")
         return Hashing.sha256Hex("\(audioHash)|\(config)")
     }
 
@@ -506,4 +605,10 @@ public actor TranscriptionService {
 private struct TrackTranscription {
     let transcript: TrackTranscript
     let processingSeconds: TimeInterval
+}
+
+private struct EchoReferenceContext {
+    let track: AudioTrackMetadata
+    let url: URL
+    let audioHash: String
 }
