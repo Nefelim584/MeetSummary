@@ -90,9 +90,9 @@ public struct SummaryRunResult: Sendable {
 }
 
 public struct SummaryService: Sendable {
-    public let client: LLMClient
+    public let client: any LLMCompleting
 
-    public init(client: LLMClient) {
+    public init(client: any LLMCompleting) {
         self.client = client
     }
 
@@ -200,7 +200,7 @@ public struct SummaryService: Sendable {
                     meetingID: meeting.id,
                     meetingTitle: meeting.title,
                     generatedAt: Date(),
-                    model: client.config.modelPath.lastPathComponent,
+                    model: client.config.summaryModel,
                     promptVersion: SummaryPromptBuilder.version,
                     summary: decoded.summary,
                     decisions: decoded.decisions,
@@ -251,7 +251,7 @@ public struct SummaryService: Sendable {
                 meetingID: meeting.id,
                 meetingTitle: meeting.title,
                 generatedAt: Date(),
-                model: client.config.modelPath.lastPathComponent,
+                model: client.config.summaryModel,
                 promptVersion: SummaryPromptBuilder.version,
                 summary: raw,
                 warnings: validationWarnings + fallbackErrors,

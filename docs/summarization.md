@@ -1,7 +1,8 @@
-# Local summarization (Phase 5)
+# Summarization
 
-Summary generation uses the installed `llm` wrapper and its OpenAI-compatible llama-server. Audio
-and text stay on the Mac.
+The default is the installed `llm` wrapper and its local OpenAI-compatible llama-server.
+An external provider receives text (including titles, names, transcript excerpts and map notes),
+never WAVs. The provider may retain it. There is no automatic cloud fallback.
 
 ## Command
 
@@ -15,6 +16,36 @@ meet summarize <id> --force         # replace summary.json
 
 The default config is `llm -s -Q4u -p 8090 -c 16384 -g 32 -t 8`, overridable with the
 `MEETSUM_LLM_*` environment variables and `--llm-url`.
+
+## External and self-hosted endpoints
+
+The CLI does not read app credentials. Set a key in your shell's environment, then pass the
+**variable name**, not its value. Discovery does not require a model ID. Use `--force` to
+replace an existing summary. Examples assume `MEETING_ID` and `MODEL_ID` are set.
+
+```bash
+meet llm check --provider openai --api-key-env OPENAI_API_KEY --allow-remote-llm
+meet summarize "$MEETING_ID" --provider anthropic --model "$MODEL_ID" \
+  --api-key-env ANTHROPIC_API_KEY --allow-remote-llm
+meet llm check --provider ollama --llm-url http://127.0.0.1:11434
+meet summarize "$MEETING_ID" --provider openai-compatible --model "$MODEL_ID" \
+  --llm-url https://gpu.example.org/v1 --allow-remote-llm --context 32768
+```
+
+- OpenAI-compatible: supply a base ending in `/v1` or a server root. For OpenRouter use
+  `https://openrouter.ai/api/v1`; for Groq use `https://api.groq.com/openai/v1`.
+  Omit `--api-key-env` for unauthenticated servers. `--auth-header X-API-Key` sends the
+  raw key instead of a Bearer token. Optional extra headers in Settings take JSON such as
+  `{"HTTP-Referer":"https://example.org","X-Title":"MeetSummary"}`.
+- Anthropic uses native `/v1/messages`. Ollama discovers via `/api/tags` and generates via
+  `/v1/chat/completions`. A server can support completion even if listing models is forbidden.
+- Managed `MEETSUM_LLM_HOST` is loopback-only. The legacy `MEETSUM_LLM_ALLOW_REMOTE` variable
+  no longer grants remote access. Use `--allow-remote-llm` explicitly on each remote command.
+  Non-loopback HTTP also requires `--allow-insecure-http`; this exposes the key and text in
+  plaintext. Prefer HTTPS. macOS transport security may block HTTP to public hostnames.
+- Settings profiles and Keychain secrets are not in portable settings or diagnostic reports.
+  Connection checks send credentials to the chosen host. Redirects are refused. A loopback
+  proxy can itself forward text; only connect to endpoints you trust.
 
 ## Pipeline
 

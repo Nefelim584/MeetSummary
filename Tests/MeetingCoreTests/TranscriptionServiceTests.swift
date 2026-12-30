@@ -55,6 +55,29 @@ struct TranscriptionServiceTests {
         #expect(third.transcript.metrics.cacheMisses == 1)
     }
 
+    @Test func ephemeralAudioBypassesPriorCacheAndExpiredTextIsNotReused() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var meeting = try makeMeeting(root: root, audio: "same input")
+        meeting.audioRetention = .keep
+        let engine = FakeEngine()
+        let service = makeService(
+            root: root, engine: engine, segments: [SpeechSegment(startTime: 0, endTime: 10)]
+        )
+        let first = try await service.transcribe(meeting: meeting, tracks: [.mic])
+        var stale = first.transcript
+        stale.generatedAt = Date(timeIntervalSince1970: 1)
+        try TranscriptStore.write(stale, to: meeting.resolvedDirectory())
+        let refreshed = try await service.transcribe(meeting: meeting, tracks: [.mic])
+        #expect(refreshed.transcript.metrics.cacheMisses == 1)
+
+        meeting.audioRetention = .ephemeral
+        _ = try await service.transcribe(meeting: meeting, tracks: [.mic])
+        meeting.audioRetention = .keep
+        _ = try await service.transcribe(meeting: meeting, tracks: [.mic])
+        #expect(engine.callCount == 4)
+    }
+
     @Test func forceBypassesCache() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -178,7 +201,6 @@ struct TranscriptionServiceTests {
             convertAudio: { _ in
                 [Float](repeating: 0, count: 30 * ASRModelInfo.sampleRate)
             },
-            cacheDirectory: root.appendingPathComponent("Cache", isDirectory: true),
             modelDirectory: root.appendingPathComponent("Models", isDirectory: true)
         )
         return TranscriptionService(dependencies: dependencies)

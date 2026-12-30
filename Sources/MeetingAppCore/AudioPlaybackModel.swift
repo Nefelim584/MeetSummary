@@ -19,6 +19,7 @@ public final class AudioPlaybackModel {
         preferredTrack: TrackKind?,
         fileManager: FileManager = .default
     ) -> (kind: TrackKind, url: URL)? {
+        guard !meeting.audioDeleted else { return nil }
         let directory = meeting.resolvedDirectory()
         let orderedTracks: [TrackKind]
         if let preferredTrack {

@@ -33,6 +33,7 @@ struct RecordingSessionTests {
             from: URL(fileURLWithPath: active.directory)
         )
         #expect(activeOnDisk.status == .recording)
+        #expect(activeOnDisk.audioRetention == .ephemeral)
 
         let finished = try session.stop()
         #expect(session.state == .finished)
@@ -62,12 +63,24 @@ struct RecordingSessionTests {
             system: MockCapture(firstHostTime: 1_000, frameCount: 48_000)
         )
 
-        _ = try await session.start(title: "Cancelled")
-        session.cancel()
+        let active = try await session.start(title: "Cancelled", audioRetention: .keep)
+        let directory = active.resolvedDirectory()
+        for kind in TrackKind.allCases {
+            try Data("synthetic".utf8).write(to: directory.appendingPathComponent(kind.fileName))
+        }
+
+        // Even a forced sweep must not interrupt a writer. Explicit cancel overrides keep.
+        let library = try MeetingLibrary(paths: paths)
+        let sweep = try MeetingAudioPurgeService.purge(paths: paths, library: library, scope: .all)
+        #expect(sweep.busyMeetings == 1)
+        #expect(active.availableAudioTracks == [.mic, .system])
+        try session.cancel()
+        #expect(active.availableAudioTracks.isEmpty)
         #expect(session.state == .finished)
         let meetings = MeetingMetadataStore.list(in: paths.recordings)
         #expect(meetings.count == 1)
         #expect(meetings[0].status == .cancelled)
+        #expect(meetings[0].audioDeletedAt != nil)
     }
 
     @Test func freeSpaceGuardStopsBeforeCapture() async {

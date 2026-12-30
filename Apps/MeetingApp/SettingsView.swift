@@ -6,8 +6,6 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @State private var app = AppModel.shared
-    @State private var healthText = "Not checked"
-    @State private var isChecking = false
     @State private var showDoctor = false
     @State private var notionToken = NotionTokenStore.load() ?? ""
     @State private var notionTokenStatus = ""
@@ -45,30 +43,7 @@ struct SettingsView: View {
                         .textSelection(.enabled)
                 }
 
-                Section("Local LLM") {
-                    Stepper(
-                        "Port: \(settings.llmPort)", value: $settings.llmPort, in: 1_024...65_535)
-                    Stepper(
-                        "Context: \(settings.llmContext)", value: $settings.llmContext,
-                        in: 2_048...65_536,
-                        step: 1_024)
-                    Toggle("Start the local LLM automatically", isOn: $settings.autoStartLLM)
-                    HStack {
-                        Button("Check LLM") {
-                            Task { await checkLLM() }
-                        }
-                        .disabled(isChecking)
-                        if isChecking { ProgressView().controlSize(.small) }
-                        Text(healthText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(
-                        "The model is only contacted at 127.0.0.1; no audio or text leaves this Mac."
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
+                LLMProviderSettings(app: app)
 
                 Section("Live captions") {
                     Toggle(
@@ -85,7 +60,7 @@ struct SettingsView: View {
                     Toggle("Allow Notion cloud export", isOn: $settings.notionCloudExportEnabled)
                     Text(
                         "Uploads the meeting title, summary, and transcript to notion.so. "
-                            + "The rest of the pipeline stays local."
+                            + "This is separate from the summary provider."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -94,9 +69,11 @@ struct SettingsView: View {
                     HStack {
                         Button("Save token") { saveNotionToken() }
                         Button("Remove token") {
-                            NotionTokenStore.delete()
-                            notionToken = ""
-                            notionTokenStatus = "Token removed."
+                            do {
+                                try NotionTokenStore.save("")
+                                notionToken = ""
+                                notionTokenStatus = "Token removed."
+                            } catch { notionTokenStatus = error.localizedDescription }
                         }
                         Button("Open Notion") { openNotion() }
                     }
@@ -114,13 +91,18 @@ struct SettingsView: View {
                 }
 
                 Section("Privacy") {
-                    Toggle(
-                        "Delete audio after transcription and diarization",
-                        isOn: $settings.deleteAudioAfterTranscription
-                    )
+                    Picker("New recording audio", selection: $settings.audioRetention) {
+                        Text("Delete after processing").tag(AudioRetentionPolicy.ephemeral)
+                        Text("Keep for 24 hours").tag(AudioRetentionPolicy.ttl(hours: 24))
+                        if case .ttl(let hours) = settings.audioRetention, hours != 24 {
+                            Text("Keep for \(hours) hours").tag(settings.audioRetention)
+                        }
+                        Text("Keep for playback").tag(AudioRetentionPolicy.keep)
+                    }
                     Text(
-                        "Removes mic.wav and system.wav once both audio stages finish. "
-                            + "The transcript, summary, and notes remain. This cannot be undone."
+                        "Audio is temporarily written to disk. By default it is deleted after "
+                            + "transcription and speaker labeling. Unfinished recordings expire after "
+                            + "24 hours. Cleanup runs on launch and hourly while open."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -128,6 +110,14 @@ struct SettingsView: View {
                     Text("Off by default. The transcript, summary, and notes remain available.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Button("Purge all audio files now…", role: .destructive) {
+                        app.purgeAllAudio()
+                    }
+                    .disabled(app.isPurgingAudio || app.queue.isRunning || app.isExporting
+                        || app.recording.isRecording || app.recording.isBusy)
+                    if let status = app.purgeStatus {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
                     Button("Delete all meeting data…", role: .destructive) {
                         app.deleteAllMeetingData()
                     }
@@ -158,7 +148,7 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text("Settings export excludes the Notion token and onboarding state. "
+                    Text("Settings export excludes provider profiles, credentials and onboarding state. "
                         + "Transcript text is never written to the logs.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -217,19 +207,6 @@ struct SettingsView: View {
     private func openNotion() {
         if !AppPlatformAdapter.openNotion() {
             notionTokenStatus = "Notion is not installed or cannot be opened."
-        }
-    }
-
-    private func checkLLM() async {
-        isChecking = true
-        defer { isChecking = false }
-        let client = LLMClient(config: app.settings.llmConfig(base: app.config.llm))
-        let health = await client.health()
-        switch health {
-        case .up(let models):
-            healthText = "Running: \(models.joined(separator: ", "))"
-        case .down(let reason):
-            healthText = "Down: \(reason)"
         }
     }
 }

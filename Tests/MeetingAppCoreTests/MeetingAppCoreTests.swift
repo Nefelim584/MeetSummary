@@ -175,12 +175,14 @@ struct MeetingAppCoreTests {
             modelPath: URL(fileURLWithPath: "/tmp/model.gguf")
         )
 
+        defaults.set(false, forKey: "settings.deleteAudioAfterTranscription")
         let settings = AppSettings(
             defaults: defaults,
             baseLLM: baseLLM,
             defaultVaultPath: "/tmp/default-vault"
         )
         #expect(settings.vaultPath == "/tmp/default-vault")
+        #expect(settings.audioRetention == .ephemeral)
         #expect(settings.llmPort == 8_090)
         #expect(settings.llmContext == 16_384)
         #expect(settings.autoStartLLM)
@@ -191,7 +193,7 @@ struct MeetingAppCoreTests {
         settings.llmContext = 8_192
         settings.autoStartLLM = false
         settings.deleteAudioAfterExport = true
-        settings.deleteAudioAfterTranscription = true
+        settings.audioRetention = .ttl(hours: 24)
         settings.notionParentPageID = "page-123"
         settings.notionCloudExportEnabled = true
         settings.liveCaptionsEnabled = true
@@ -208,7 +210,7 @@ struct MeetingAppCoreTests {
         #expect(reloaded.llmContext == 8_192)
         #expect(!reloaded.autoStartLLM)
         #expect(reloaded.deleteAudioAfterExport)
-        #expect(reloaded.deleteAudioAfterTranscription)
+        #expect(reloaded.audioRetention == .ttl(hours: 24))
         #expect(reloaded.notionParentPageID == "page-123")
         #expect(reloaded.notionCloudExportEnabled)
         #expect(reloaded.liveCaptionsEnabled)
@@ -221,7 +223,7 @@ struct MeetingAppCoreTests {
             llmContext: 512,
             autoStartLLM: true,
             deleteAudioAfterExport: false,
-            deleteAudioAfterTranscription: false,
+            audioRetention: .keep,
             asrEngine: "",
             languageHint: "",
             liveCaptionsEnabled: false,
@@ -238,6 +240,57 @@ struct MeetingAppCoreTests {
         let clampedLLM = reloaded.llmConfig(base: baseLLM)
         #expect(clampedLLM.port == 65_535)
         #expect(clampedLLM.contextSize == 2_048)
+    }
+
+    @Test func providerPersistsLocallyButNeverEntersPortableSettingsOrDiagnostics() throws {
+        let suite = "MeetSummary.ProviderTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let base = LLMConfig(executable: URL(fileURLWithPath: "/bin/echo"),
+                             modelPath: URL(fileURLWithPath: "/tmp/test-model"))
+        func settings() -> AppSettings {
+            AppSettings(defaults: defaults, baseLLM: base, defaultVaultPath: "/tmp/vault")
+        }
+        let app = settings()
+        #expect(app.provider.kind == .localManaged)
+        let profile = LLMProviderProfile(
+            kind: .openAICompatible, baseURL: "https://private-gpu.example/v1",
+            modelID: "private-model", contextSize: 32768, authMode: .bearer
+        )
+        let credentials = LLMCredentials(apiKey: "test-secret", extraHeaders: ["X-Title": "private-header"])
+        let config = try base.configured(profile: profile, credentials: credentials, allowRemote: true)
+        try app.activateProvider(config.profile)
+
+        let restored = settings()
+        #expect(restored.provider == profile)
+        #expect(restored.privacyDescription.contains("private-gpu.example"))
+        var other = profile
+        other.baseURL = "https://other.example/v1"
+        #expect(other.credentialAccount != restored.provider.credentialAccount)
+        other = profile
+        other.authMode = .customHeader
+        #expect(other.credentialAccount != restored.provider.credentialAccount)
+
+        let report = DiagnosticsReport(
+            macOSVersion: "15.0", architecture: "arm64", physicalMemoryBytes: 16_000_000_000,
+            freeDiskBytes: nil, meetingCount: 0,
+            modelPresence: .init(parakeet: true, diarization: true, vad: true),
+            settings: restored.snapshot,
+            paths: .init(appSupport: "/tmp", recordings: "/tmp", models: "/tmp", logs: "/tmp", vault: "/tmp")
+        )
+        let diagnosticJSON = String(decoding: try report.encoded(), as: UTF8.self)
+        let portableJSON = String(decoding: try restored.snapshot.encoded(), as: UTF8.self)
+        for text in [diagnosticJSON, portableJSON] {
+            #expect(!text.contains("private-gpu.example"))
+            #expect(!text.contains("private-model"))
+            #expect(!text.contains("test-secret"))
+            #expect(!text.contains("private-header"))
+        }
+        #expect(!String(reflecting: config).contains("test-secret"))
+        try restored.activateProvider(LLMProviderProfile())
+        let local = settings()
+        #expect(local.provider.kind == .localManaged)
+        #expect(local.savedProvider(.openAICompatible) == profile)
     }
 
     // MARK: - AudioPlaybackModel
@@ -308,6 +361,12 @@ struct MeetingAppCoreTests {
             AudioPlaybackModel.resolveTrack(meeting: meeting, preferredTrack: .mic)
         )
         #expect(fallbackChoice.kind == .system)
+
+        // Deleted metadata wins even if a stale WAV is still present on disk.
+        var deleted = meeting
+        deleted.audioDeletedAt = Date()
+        #expect(deleted.availableAudioTracks.isEmpty)
+        #expect(AudioPlaybackModel.resolveTrack(meeting: deleted, preferredTrack: .system) == nil)
 
         // Stop resets playing state cleanly.
         playback.stop()

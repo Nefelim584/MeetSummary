@@ -1,77 +1,78 @@
 import Foundation
+import MeetingCore
 import Security
 
+private struct KeychainItem {
+    let service: String
+    let account: String
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    func load() throws -> Data? {
+        var search = query
+        search[kSecReturnData as String] = true
+        search[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(search as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data else { throw KeychainError(status: status) }
+        return data
+    }
+
+    func save(_ data: Data?) throws {
+        guard let data else {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
+            return
+        }
+        let attributes = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else { throw KeychainError(status: status) }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let added = SecItemAdd(item as CFDictionary, nil)
+        guard added == errSecSuccess else { throw KeychainError(status: added) }
+    }
+}
+
+private struct KeychainError: LocalizedError {
+    let status: OSStatus
+    var errorDescription: String? { "Could not access the macOS Keychain (OSStatus \(status))." }
+}
+
 enum NotionTokenStore {
-    private static let service = "com.nefelim584.MeetSummary.notion"
-    private static let account = "integration-token"
+    private static let item = KeychainItem(service: "com.nefelim584.MeetSummary.notion", account: "integration-token")
 
     static func load() -> String? {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard
-            status == errSecSuccess,
-            let data = item as? Data,
-            let token = String(data: data, encoding: .utf8)
-        else {
-            return nil
-        }
-        return token
+        guard let data = try? item.load() else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     static func save(_ token: String) throws {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            delete()
-            return
-        }
-        let data = Data(trimmed.utf8)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let attributes: [String: Any] = [kSecValueData as String: data]
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecSuccess {
-            return
-        }
-        guard updateStatus == errSecItemNotFound else {
-            throw NotionTokenError.keychain(updateStatus)
-        }
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw NotionTokenError.keychain(addStatus)
-        }
-    }
-
-    static func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        try item.save(trimmed.isEmpty ? nil : Data(trimmed.utf8))
     }
 }
 
-enum NotionTokenError: Error, LocalizedError {
-    case keychain(OSStatus)
+struct LLMKeyStore {
+    private let item: KeychainItem
 
-    var errorDescription: String? {
-        switch self {
-        case .keychain(let status):
-            return "Could not access the macOS Keychain (OSStatus \(status))."
-        }
+    init(profile: LLMProviderProfile) {
+        item = KeychainItem(service: "com.nefelim584.MeetSummary.llm", account: profile.credentialAccount)
+    }
+
+    func load() throws -> LLMCredentials {
+        guard let data = try item.load() else { return LLMCredentials() }
+        return try JSONDecoder().decode(LLMCredentials.self, from: data)
+    }
+
+    func save(_ credentials: LLMCredentials) throws {
+        try item.save(credentials == LLMCredentials() ? nil : JSONEncoder().encode(credentials))
     }
 }

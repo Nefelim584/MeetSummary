@@ -33,6 +33,37 @@ struct MeetingProcessingPipelineTests {
         #expect(state.events() == ["health"])
     }
 
+    @Test(arguments: ["https://gpu.example/v1", "http://127.0.0.1:11434/v1"])
+    func externalProvidersNeverLaunchLocalServerEvenWhenDiscoveryFails(_ endpoint: String) async throws {
+        let config = try Self.testLLMConfig.configured(
+            profile: LLMProviderProfile(kind: .openAICompatible, baseURL: endpoint, modelID: "external"),
+            allowRemote: true
+        )
+        let state = SessionSpy()
+        let manager = LLMSessionManager(
+            checkHealth: { _ in
+                state.record("discovery")
+                return .down(reason: "HTTP 403")
+            },
+            startServer: { _, _ in state.record("start") },
+            waitForHealth: { _, _ in
+                state.record("wait")
+                return .up(models: ["local"])
+            },
+            stopServer: { state.record("stop") }
+        )
+        let logs = FileManager.default.temporaryDirectory
+        let session = try await manager.withSession(config: config, logsDirectory: logs, autoStart: true) { $0 }
+        #expect(!session.startedTemporarily)
+        #expect(session.health == .down(reason: "HTTP 403"))
+
+        // A completion-only key must work even when the provider forbids discovery.
+        try await manager.withSummarySession(config: config, logsDirectory: logs, autoStart: true) {
+            state.record("completion")
+        }
+        #expect(state.events() == ["discovery", "completion"])
+    }
+
     @Test func llmSessionManagerStopsTemporaryServerOnSuccessAndError() async throws {
         let state = SessionSpy()
         let manager = LLMSessionManager(
@@ -111,6 +142,7 @@ struct MeetingProcessingPipelineTests {
                 )
             },
             diarize: { _, transcript, _, preloaded, progress in
+                #expect(fixture.meeting.availableAudioTracks == [.mic, .system])
                 audioPassedToDiarize.record(preloaded[.system]?.count ?? 0)
                 progress("Diarizing System audio…")
                 return DiarizationOutcome(
@@ -122,6 +154,10 @@ struct MeetingProcessingPipelineTests {
                 )
             },
             summarize: { meeting, _, _, _, _, progress in
+                // Check disk using the original metadata, not the audioDeleted flag.
+                #expect(fixture.meeting.availableAudioTracks.isEmpty)
+                let persisted = try MeetingMetadataStore.load(from: fixture.meetingDirectory)
+                #expect(persisted.audioDeletedAt != nil)
                 progress("Summarizing chunk 1/2")
                 progress("Summarizing chunk 2/2")
                 let summary = MeetingSummary(
@@ -159,8 +195,7 @@ struct MeetingProcessingPipelineTests {
             library: fixture.library,
             options: MeetingProcessingOptions(
                 llmConfig: Self.testLLMConfig,
-                autoStartLLM: true,
-                deleteAudioAfterTranscription: true
+                autoStartLLM: true
             )
         ) { update in
             progressBox.append(update)
@@ -184,6 +219,50 @@ struct MeetingProcessingPipelineTests {
         let refreshed = try #require(try fixture.library.meeting(id: fixture.meeting.id))
         #expect(refreshed.processingStatus == "summarized")
         #expect(sessionSpy.events() == ["health", "start", "wait", "stop"])
+
+        // Simulate retry after losing the summary. Only the persisted transcript remains.
+        try FileManager.default.removeItem(
+            at: fixture.meetingDirectory.appendingPathComponent(SummaryStore.fileName)
+        )
+        let retry = try await pipeline.process(
+            meetingID: fixture.meeting.id, library: fixture.library,
+            options: MeetingProcessingOptions(llmConfig: Self.testLLMConfig)
+        )
+        #expect(retry.deletedAudioCount == 0)
+        #expect(retry.transcript == fixture.transcript)
+        #expect(SummaryStore.loadIfPresent(from: fixture.meetingDirectory)?.summary == "Pipeline summary.")
+    }
+
+    @Test func failedDiarizationLeavesBothTracksForRetry() async throws {
+        let fixture = try Phase4Fixture()
+        defer { fixture.cleanup() }
+        var meeting = fixture.meeting
+        meeting.audioRetention = .ephemeral
+        try MeetingMetadataStore.write(meeting, to: fixture.meetingDirectory)
+        struct DiarizationFailure: Error {}
+        let deps = MeetingProcessingDependencies(
+            transcribe: { _, _, _, _, _ in
+                TranscriptionResult(
+                    transcript: fixture.transcript,
+                    transcriptURL: fixture.meetingDirectory.appendingPathComponent(TranscriptStore.fileName)
+                )
+            },
+            diarize: { _, _, _, _, _ in throw DiarizationFailure() },
+            summarize: { _, _, _, _, _, _ in
+                Issue.record("Summary must not run after diarization fails")
+                throw DiarizationFailure()
+            }
+        )
+        let pipeline = MeetingProcessingPipeline(paths: fixture.paths, dependencies: deps)
+        await #expect(throws: DiarizationFailure.self) {
+            _ = try await pipeline.process(
+                meetingID: fixture.meeting.id, library: fixture.library,
+                options: MeetingProcessingOptions(llmConfig: Self.testLLMConfig)
+            )
+        }
+        let saved = try MeetingMetadataStore.load(from: fixture.meetingDirectory)
+        #expect(saved.audioDeletedAt == nil)
+        #expect(saved.availableAudioTracks == [.mic, .system])
     }
 
     private static let testLLMConfig = LLMConfig(

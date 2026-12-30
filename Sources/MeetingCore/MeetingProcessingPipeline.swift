@@ -78,6 +78,28 @@ public final class LLMSessionManager: @unchecked Sendable {
         immediateTerminate()
     }
 
+    /// External services may support completions without granting model-list access.
+    public func withSummarySession<T: Sendable>(
+        config: LLMConfig, logsDirectory: URL, autoStart: Bool,
+        onStarting: (@Sendable () -> Void)? = nil,
+        operation: () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard config.isManaged else { return try await operation() }
+        return try await withSession(
+            config: config, logsDirectory: logsDirectory, autoStart: autoStart, onStarting: onStarting
+        ) { session in
+            guard session.health.isUp else {
+                throw LLMSessionError.unavailable(
+                    endpoint: config.modelsURL.absoluteString,
+                    reason: session.health.reason ?? "not reachable",
+                    launchCommand: config.launchCommand
+                )
+            }
+            return try await operation()
+        }
+    }
+
     /// Ensures the local LLM endpoint is reachable (starting a temporary server when
     /// `autoStart` is true), runs `operation`, and guarantees async shutdown of any
     /// temporarily started server on return, error, or cancellation.
@@ -94,7 +116,7 @@ public final class LLMSessionManager: @unchecked Sendable {
         var startedTemporarily = false
 
         do {
-            if !health.isUp, autoStart {
+            if !health.isUp, autoStart, config.isManaged {
                 try Task.checkCancellation()
                 onStarting?()
                 try startServer(config, logsDirectory)
@@ -135,20 +157,20 @@ public struct ProcessingProgress: Sendable, Equatable {
 public struct MeetingProcessingOptions: Sendable {
     public var llmConfig: LLMConfig
     public var autoStartLLM: Bool
-    public var deleteAudioAfterTranscription: Bool
+    public var audioRetention: AudioRetentionPolicy
     public var diarizationOptions: DiarizationOptions
     public var forceTranscription: Bool
 
     public init(
         llmConfig: LLMConfig,
         autoStartLLM: Bool = true,
-        deleteAudioAfterTranscription: Bool = false,
+        audioRetention: AudioRetentionPolicy = .ephemeral,
         diarizationOptions: DiarizationOptions = DiarizationOptions(),
         forceTranscription: Bool = false
     ) {
         self.llmConfig = llmConfig
         self.autoStartLLM = autoStartLLM
-        self.deleteAudioAfterTranscription = deleteAudioAfterTranscription
+        self.audioRetention = audioRetention
         self.diarizationOptions = diarizationOptions
         self.forceTranscription = forceTranscription
     }
@@ -292,13 +314,25 @@ public struct MeetingProcessingPipeline: Sendable {
         options: MeetingProcessingOptions,
         onProgress: @escaping @Sendable (ProcessingProgress) -> Void = { _ in }
     ) async throws -> MeetingProcessingOutcome {
-        let meeting = try MeetingMetadataStore.load(id: meetingID, in: paths.recordings)
+        try Task.checkCancellation()
+        let directory = paths.recordings.appendingPathComponent(meetingID.uuidString, isDirectory: true)
+        let lease = try MeetingAudioLease(directory: directory)
+        defer { withExtendedLifetime(lease) {} }
+        let meeting = try lease.loadForProcessing(fallback: options.audioRetention)
         let tracker = MonotonicProgressTracker(onProgress: onProgress)
 
         // Stage 1: Transcribe (0.05 -> 0.45) and Stage 2: Diarize (0.45 -> 0.70).
-        // Scoped inside `do` so retained 16 kHz PCM buffers are released before the LLM loads.
-        let diarization: DiarizationOutcome
-        do {
+        // Scope retained 16 kHz PCM to the audio stages, before the LLM loads.
+        let transcript: Transcript
+        let workingMeeting: MeetingMetadata
+        let deletedAudioCount: Int
+        if !options.forceTranscription, meeting.availableAudioTracks.isEmpty,
+           let saved = try? TranscriptStore.load(from: directory), saved.meetingID == meetingID {
+            // Summary retry or an audio-free restore: never attempt to reopen deleted WAVs.
+            transcript = saved
+            workingMeeting = meeting
+            deletedAudioCount = 0
+        } else {
             tracker.emit(stage: "Transcribing…", fraction: 0.05)
             var retainTracks: Set<TrackKind> = []
             if !options.diarizationOptions.oneToOne {
@@ -320,7 +354,7 @@ public struct MeetingProcessingPipeline: Sendable {
             try? library.refresh(meeting: meeting)
 
             tracker.emit(stage: "Diarizing…", fraction: 0.45)
-            diarization = try await dependencies.diarize(
+            let diarization = try await dependencies.diarize(
                 meeting,
                 transcription.transcript,
                 options.diarizationOptions,
@@ -328,54 +362,31 @@ public struct MeetingProcessingPipeline: Sendable {
             ) { message in
                 tracker.emitSubProgress(message: message, lower: 0.48, upper: 0.68)
             }
+            transcript = diarization.transcript
+            let deletion = try lease.finishProcessing(meeting)
+            workingMeeting = deletion.meeting
+            deletedAudioCount = deletion.deletedFiles.count
+            try library.refresh(meeting: workingMeeting)
         }
         try Task.checkCancellation()
-        try? library.refresh(meeting: meeting)
-
-        // Stage 3: Optional audio deletion after both audio stages complete.
-        var workingMeeting = meeting
-        var deletedAudioCount = 0
-        if options.deleteAudioAfterTranscription {
-            do {
-                let deletion = try MeetingAudioDeletion.deleteAudio(meeting: workingMeeting)
-                workingMeeting = deletion.meeting
-                deletedAudioCount = deletion.deletedFiles.count
-                try? library.refresh(meeting: workingMeeting)
-                Log.info(
-                    .app,
-                    "deleted \(deletedAudioCount) audio file(s) after diarization"
-                )
-            } catch {
-                Log.error(.app, "audio deletion failed: \(error.localizedDescription)")
-            }
-        }
 
         // Stage 4: Summarize via LLMSessionManager (0.70 -> 0.95).
         tracker.emit(stage: "Preparing summary…", fraction: 0.70)
-        let summaryResult: SummaryRunResult = try await llmSession.withSession(
+        let summaryResult: SummaryRunResult = try await llmSession.withSummarySession(
             config: options.llmConfig,
             logsDirectory: paths.logs,
             autoStart: options.autoStartLLM,
-            startupTimeout: 120,
             onStarting: {
                 tracker.emit(stage: "Starting local LLM…", fraction: 0.73)
             }
-        ) { session in
-            guard session.health.isUp else {
-                throw LLMSessionError.unavailable(
-                    endpoint: options.llmConfig.modelsURL.absoluteString,
-                    reason: session.health.reason ?? "not reachable",
-                    launchCommand: options.llmConfig.launchCommand
-                )
-            }
-
+        ) {
             tracker.emit(stage: "Summarizing…", fraction: 0.76)
             let directory = workingMeeting.resolvedDirectory()
             let speakers = try? SpeakerStore.load(from: directory)
             let summaryOptions = SummaryOptions.forContextSize(options.llmConfig.contextSize)
             return try await dependencies.summarize(
                 workingMeeting,
-                diarization.transcript,
+                transcript,
                 speakers,
                 options.llmConfig,
                 summaryOptions
@@ -387,7 +398,6 @@ public struct MeetingProcessingPipeline: Sendable {
 
         // Stage 5: Save summary and update notes + single-meeting library index (0.95 -> 1.0).
         tracker.emit(stage: "Writing notes…", fraction: 0.95)
-        let directory = workingMeeting.resolvedDirectory()
         try SummaryStore.write(summaryResult.summary, to: directory)
         let notesURL = try MeetingExportService.writeNotes(
             meeting: workingMeeting,
@@ -397,7 +407,7 @@ public struct MeetingProcessingPipeline: Sendable {
 
         return MeetingProcessingOutcome(
             meeting: workingMeeting,
-            transcript: diarization.transcript,
+            transcript: transcript,
             summary: summaryResult.summary,
             summaryUsage: summaryResult.usage,
             deletedAudioCount: deletedAudioCount,

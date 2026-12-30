@@ -57,12 +57,14 @@ public enum MeetingBackupService {
     public static func createBackup(
         paths: Paths,
         destination: URL,
+        includeAudio: Bool = false,
         fileManager: FileManager = .default
     ) throws -> MeetingBackupResult {
         try createBackup(
             recordingsDirectory: paths.recordings,
             databaseURL: paths.libraryDatabase,
             destination: destination,
+            includeAudio: includeAudio,
             fileManager: fileManager
         )
     }
@@ -70,12 +72,14 @@ public enum MeetingBackupService {
     public static func createBackup(
         appSupport: URL,
         destination: URL,
+        includeAudio: Bool = false,
         fileManager: FileManager = .default
     ) throws -> MeetingBackupResult {
         try createBackup(
             recordingsDirectory: appSupport.appendingPathComponent("Recordings", isDirectory: true),
             databaseURL: appSupport.appendingPathComponent("library.sqlite", isDirectory: false),
             destination: destination,
+            includeAudio: includeAudio,
             fileManager: fileManager
         )
     }
@@ -84,6 +88,7 @@ public enum MeetingBackupService {
         recordingsDirectory: URL,
         databaseURL: URL,
         destination: URL,
+        includeAudio: Bool = false,
         fileManager: FileManager = .default
     ) throws -> MeetingBackupResult {
         let hasRecordings = fileManager.fileExists(atPath: recordingsDirectory.path)
@@ -128,6 +133,9 @@ public enum MeetingBackupService {
 
         var arguments = ["-czf", temporaryArchive.path]
         if hasRecordings {
+            if !includeAudio {
+                arguments.append("--exclude=*.[wW][aA][vV]")
+            }
             if recordingsDirectory.lastPathComponent == "Recordings" {
                 arguments += [
                     "-C",

@@ -371,7 +371,6 @@ struct AcousticEchoCancellerTests {
                 decodeCounter.record(url.lastPathComponent)
                 return url.lastPathComponent == "system.wav" ? sysSamples : micEchoSamples
             },
-            cacheDirectory: root.appendingPathComponent("Cache", isDirectory: true),
             modelDirectory: root.appendingPathComponent("Models", isDirectory: true)
         )
 

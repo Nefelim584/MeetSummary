@@ -18,7 +18,7 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Welcome to MeetSummary")
                         .font(.title.bold())
-                    Text("Everything runs locally on this Mac. Nothing is uploaded.")
+                    Text(app.settings.privacyDescription)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -56,7 +56,7 @@ struct OnboardingView: View {
                     action: model.isDownloading ? "Downloading…" : "Download models"
                 ) { Task { await model.prepareModels(app: app) } }
                 checkRow(
-                    "Local LLM",
+                    app.settings.provider.modeLabel,
                     ready: model.llmReady,
                     detail: model.llmStatus,
                     action: "Check again"
@@ -166,7 +166,7 @@ final class OnboardingModel {
         microphone = MicrophonePermission.current()
         systemAudio = SystemAudioPermission.current()
         let paths = app.config.paths
-        let llmModelPath = app.settings.llmConfig(base: app.config.llm).modelPath
+        let llmModelPath = app.settings.provider.kind == .localManaged ? app.config.llm.modelPath : nil
         let vault = app.settings.vaultURL
 
         let localChecks = await Task.detached(priority: .userInitiated) {
@@ -203,14 +203,14 @@ final class OnboardingModel {
             diskText = "Could not determine free space"
         }
 
-        let client = LLMClient(config: app.settings.llmConfig(base: app.config.llm))
-        switch await client.health() {
-        case .up(let models):
-            llmReady = true
-            llmStatus = models.isEmpty ? "Running" : models.joined(separator: ", ")
-        case .down(let reason):
+        do {
+            let config = try app.effectiveConfig().llm
+            let health = await LLMClient(config: config).health(timeout: config.isManaged ? 2 : 12)
+            llmReady = health.isUp
+            llmStatus = health.reason ?? (config.isManaged ? "Running" : "Connected · \(config.summaryModel)")
+        } catch {
             llmReady = false
-            llmStatus = "Not reachable: \(reason)"
+            llmStatus = error.localizedDescription
         }
     }
 
@@ -245,7 +245,7 @@ final class OnboardingModel {
 
             let health = ModelHealth.check(
                 paths: app.config.paths,
-                llmModelPath: app.settings.llmConfig(base: app.config.llm).modelPath
+                llmModelPath: app.settings.provider.kind == .localManaged ? app.config.llm.modelPath : nil
             )
             modelsReady = health.isReadyForProcessing
             downloadStatus = modelsReady ? "Models ready" : "Models incomplete"

@@ -57,6 +57,18 @@ struct ContentView: View {
     }
 }
 
+struct ProviderBadge: View {
+    let profile: LLMProviderProfile
+
+    var body: some View {
+        Label(profile.modeLabel, systemImage: profile.isRemote ? "network" : "desktopcomputer")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(profile.isRemote ? AppTheme.amber : AppTheme.mint)
+            .lineLimit(1)
+            .help(profile.isRemote ? profile.baseURL : "Local summary endpoint")
+    }
+}
+
 private struct WelcomeView: View {
     @Binding var showRecording: Bool
 
@@ -66,7 +78,7 @@ private struct WelcomeView: View {
             Text("MeetSummary")
                 .font(.system(size: 38, weight: .bold, design: .rounded))
                 .foregroundStyle(AppTheme.accent)
-            Text("Record, transcribe, diarize, and summarize meetings without leaving your Mac.")
+            Text(AppModel.shared.settings.privacyDescription)
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -83,9 +95,8 @@ private struct WelcomeView: View {
 
             HStack(spacing: 10) {
                 featureChip("On-device ASR", "cpu")
-                featureChip("Local LLM", "sparkles")
+                featureChip(AppModel.shared.settings.provider.modeLabel, "sparkles")
                 featureChip("Two tracks", "waveform")
-                featureChip("No cloud", "lock.shield")
             }
             .padding(.top, 6)
         }
@@ -125,9 +136,7 @@ private struct MeetingSidebar: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("MeetSummary")
                             .font(.headline)
-                        Text("Local meeting studio")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        ProviderBadge(profile: app.settings.provider)
                     }
                     Spacer()
                     Button {
@@ -213,7 +222,9 @@ private struct MeetingSidebar: View {
                 }
                 .font(.caption)
             } else {
-                Text("Local processing · one heavy job at a time · 16 GB target")
+                Text(app.settings.provider.isRemote
+                    ? "On-device transcription · remote summaries"
+                    : "Local processing · one heavy job at a time · 16 GB target")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 if app.queue.pendingCount > 0 {

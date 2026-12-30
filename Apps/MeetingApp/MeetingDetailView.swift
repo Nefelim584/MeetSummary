@@ -102,7 +102,7 @@ struct MeetingDetailView: View {
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.indigo)
             .keyboardShortcut("p", modifiers: [.command])
-            .disabled(app.queue.isRunning)
+            .disabled(!canProcess)
 
             Button {
                 app.exportSelected()
@@ -132,6 +132,11 @@ struct MeetingDetailView: View {
         .background(.ultraThinMaterial)
     }
 
+    private var canProcess: Bool {
+        !app.queue.isRunning && !app.isPurgingAudio
+            && (!detail.availableAudioTracks.isEmpty || detail.transcript != nil)
+    }
+
     private var statusColor: Color {
         AppTheme.statusColor(for: meeting.processingStatus)
     }
@@ -159,16 +164,18 @@ struct MeetingDetailView: View {
                             Text(metadata.directory)
                                 .font(.caption.monospaced())
                                 .textSelection(.enabled)
-                            ForEach(metadata.tracks, id: \.fileName) { track in
-                                let file = URL(fileURLWithPath: metadata.directory)
-                                    .appendingPathComponent(track.fileName)
-                                let exists = FileManager.default.fileExists(atPath: file.path)
-                                Label(
-                                    "\(track.kind.displayName): \(track.fileName) "
-                                        + "\(Int(track.sampleRate)) Hz · \(exists ? "present" : "missing")",
-                                    systemImage: exists ? "waveform" : "exclamationmark.triangle"
-                                )
-                                .font(.callout)
+                            if detail.availableAudioTracks.isEmpty {
+                                AudioNotStoredLabel()
+                            } else {
+                                ForEach(metadata.tracks, id: \.fileName) { track in
+                                    let exists = detail.availableAudioTracks.contains(track.kind)
+                                    Label(
+                                        "\(track.kind.displayName): \(track.fileName) "
+                                            + "\(Int(track.sampleRate)) Hz · \(exists ? "present" : "missing")",
+                                        systemImage: exists ? "waveform" : "exclamationmark.triangle"
+                                    )
+                                    .font(.callout)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -216,7 +223,7 @@ struct MeetingDetailView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("Process meeting") { app.enqueueProcessing() }
-                                .disabled(app.queue.isRunning)
+                                .disabled(!canProcess)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -224,6 +231,14 @@ struct MeetingDetailView: View {
             }
             .padding()
         }
+    }
+}
+
+private struct AudioNotStoredLabel: View {
+    var body: some View {
+        Label("Audio not stored (deleted)", systemImage: "speaker.slash")
+            .font(.callout)
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -239,7 +254,9 @@ struct TranscriptView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 320)
                 Spacer()
-                if playback.isPlaying {
+                if detail.metadata != nil, detail.availableAudioTracks.isEmpty {
+                    AudioNotStoredLabel()
+                } else if playback.isPlaying {
                     Button("Stop audio") { playback.stop() }
                 }
             }
@@ -267,9 +284,11 @@ struct TranscriptView: View {
                     detail.transcript == nil ? "No transcript" : "No matches",
                     systemImage: "text.magnifyingglass",
                     description: Text(
-                        detail.transcript == nil
-                            ? "Process this meeting to generate a transcript."
-                            : "Try a different search."
+                        detail.transcript != nil
+                            ? "Try a different search."
+                            : detail.availableAudioTracks.isEmpty
+                                ? "This meeting has no stored audio to transcribe."
+                                : "Process this meeting to generate a transcript."
                     )
                 )
             } else {
@@ -294,13 +313,16 @@ struct TranscriptView: View {
                     .padding()
                 }
             }
-            if let error = playback.errorMessage {
+            if !detail.availableAudioTracks.isEmpty, let error = playback.errorMessage {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(.red)
                     .padding(.horizontal)
                     .padding(.bottom, 6)
             }
+        }
+        .onChange(of: detail.availableAudioTracks) { _, available in
+            if let track = playback.activeTrack, !available.contains(track) { playback.stop() }
         }
         .onDisappear { playback.stop() }
     }
@@ -333,6 +355,7 @@ private struct TranscriptRow: View {
                     .font(.caption.monospacedDigit())
             }
             .buttonStyle(.borderless)
+            .disabled(!detail.availableAudioTracks.contains(track))
             .accessibilityLabel("Play from \(Format.timestamp(segment.startTime))")
 
             VStack(alignment: .leading, spacing: 4) {

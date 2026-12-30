@@ -30,7 +30,7 @@ public struct ModelHealth: Sendable, Equatable {
         self.missing = missing
     }
 
-    public static func check(paths: Paths, llmModelPath: URL) -> ModelHealth {
+    public static func check(paths: Paths, llmModelPath: URL?) -> ModelHealth {
         let fileManager = FileManager.default
         var missing: [String] = []
 
@@ -83,8 +83,8 @@ public struct ModelHealth: Sendable, Equatable {
             missing.append("Silero VAD (\(vadDirectory.path))")
         }
 
-        let llm = fileManager.fileExists(atPath: llmModelPath.path)
-        if !llm {
+        let llm = llmModelPath.map { fileManager.fileExists(atPath: $0.path) } ?? false
+        if let llmModelPath, !llm {
             missing.append("LLM model (\(llmModelPath.path))")
         }
 

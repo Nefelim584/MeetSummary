@@ -24,7 +24,7 @@ Shown on first launch and available from Settings → Diagnostics → Show Onboa
 
 - microphone and system-audio permissions with deep links to System Settings;
 - Parakeet ASR + pyannote diarization models, with an explicit download/verify action and progress;
-- local LLM health;
+- selected LLM provider health;
 - Obsidian vault writability;
 - free disk space (minimum 1 GiB).
 
@@ -60,11 +60,17 @@ was already running is attached to and not stopped.
 ## Settings
 
 - Vault path, recordings path display, open vault/logs.
-- LLM port, context, automatic start, health check.
+- LLM Provider: managed local port and automatic start, or external base URL, authentication,
+  model discovery, context size and optional JSON headers. Each provider kind remembers its
+  last saved profile on this Mac. Credentials and additional headers are stored in Keychain.
 - ASR engine and language hint (Parakeet currently auto-detects; the hint is stored for a future
   engine).
-- Delete audio after transcription + diarization: removes `mic.wav`/`system.wav` once both audio
-  stages finish; transcript/summary/notes remain. Off by default and irreversible.
+- Privacy → New recording audio: delete after transcription and speaker labeling (default),
+  keep for 24 hours, or keep for playback. The policy is saved when recording starts.
+  Cancel → Discard audio removes both tracks immediately. Cancelling processing offers the
+  same choice. With no WAVs, timestamps are read-only and Process can retry a summary from text.
+- Privacy → Purge all audio files now: after confirmation, deletes stored tracks, including
+  legacy recordings and unprocessed meetings. It does not erase text or previous backups.
 - Delete-audio-after-export privacy option (off by default).
 - Notion: cloud-export toggle, parent page ID, integration token in Keychain, clipboard handoff.
 - Diagnostics: Doctor, onboarding, version/build, zipped log export, a redacted diagnostics
@@ -88,7 +94,8 @@ in `Apps/MeetingApp/en.lproj` and `ru.lproj`.
 
 - Click-to-play uses one available track at the requested meeting timestamp; it does not mix mic and
   system tracks. Deleted audio disables playback.
-- Notion cloud export is the only meeting-text network path; it is opt-in.
+- A remote summary endpoint and Notion export are independent opt-ins. The app asks before
+  the first remote summary per profile each launch. Model discovery does not send meeting text.
 - Co-located speakers and open speakers still bleed across tracks; see [`diarization.md`](diarization.md).
 - Language hint is not yet consumed by Parakeet.
 - Model downloads are explicit in onboarding or automatic on first ASR/diarization use; there is no

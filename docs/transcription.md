@@ -34,8 +34,10 @@ repository.
 
 ## Cache
 
-Track caches live in `~/Library/Application Support/MeetSummary/TranscriptionCache/<sha256>.json`.
-The key includes:
+Ephemeral recordings skip the audio hash and cache. For retained audio, an unannotated
+`transcript.json` can be reused for 24 hours, without a separate copy of the text.
+Deleting the meeting removes that cache. Old shared `TranscriptionCache` copies are
+discarded on app startup, purge or meeting deletion. The key includes:
 
 - SHA-256 of the WAV file content;
 - ASR engine and pinned model version;
@@ -73,7 +75,11 @@ swift run meet transcript <id> --format txt
 swift run meet transcript <id> --format json
 ```
 
-Progress goes to stderr, so `--json` keeps stdout machine-readable.
+A full run deletes ephemeral audio after all requested stages. Use `--diarize` in that run
+or pass `--keep-audio` for playback or separate diarization. `--audio-ttl-hours 24` keeps
+the files until the first cleanup after expiry. Single-track runs leave the other track
+available under the recording's retention policy. Progress goes to stderr, so `--json`
+keeps stdout machine-readable.
 
 ## Metrics
 
@@ -92,7 +98,7 @@ then transcribed in ~0.1 s (RTF ~0.01). Cached reruns took under a second.
 
 ## Phase 2 gate checklist
 
-1. Run `meet transcribe <meeting-id>` on a real Phase 1 recording with both sides present.
+1. Run `meet transcribe <meeting-id> --keep-audio` on a test recording with both sides present.
 2. Read `meet transcript <id> --format txt`; check missing words, proper names, punctuation, and
    timestamp accuracy.
 3. Test Russian and English if available.

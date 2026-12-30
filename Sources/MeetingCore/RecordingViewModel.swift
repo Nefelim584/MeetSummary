@@ -28,6 +28,7 @@ public final class RecordingViewModel {
     public private(set) var liveMetrics = LiveCaptionMetrics.zero
 
     @ObservationIgnored private let session: RecordingSession
+    @ObservationIgnored private let audioRetention: @MainActor () -> AudioRetentionPolicy
     @ObservationIgnored private let isLiveCaptionsEnabled: @MainActor () -> Bool
     @ObservationIgnored private let makeLiveService: (@Sendable () -> LiveCaptionService)?
     @ObservationIgnored private let liveModelsAvailable: @Sendable () -> Bool
@@ -52,6 +53,7 @@ public final class RecordingViewModel {
 
     public init(
         session: RecordingSession,
+        audioRetention: @escaping @MainActor () -> AudioRetentionPolicy = { .ephemeral },
         isLiveCaptionsEnabled: @escaping @MainActor () -> Bool = { false },
         makeLiveService: (@Sendable () -> LiveCaptionService)? = nil,
         liveModelsAvailable: @escaping @Sendable () -> Bool = { true },
@@ -64,6 +66,7 @@ public final class RecordingViewModel {
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.session = session
+        self.audioRetention = audioRetention
         self.isLiveCaptionsEnabled = isLiveCaptionsEnabled
         self.makeLiveService = makeLiveService
         self.liveModelsAvailable = liveModelsAvailable
@@ -137,6 +140,11 @@ public final class RecordingViewModel {
         _ = beginStop()
     }
 
+    public func cancel() {
+        guard isRecording, !isStopping else { return }
+        _ = beginStop(discard: true)
+    }
+
     public func stopAndWait() async {
         if let existing = stopTask {
             await existing.value
@@ -206,6 +214,7 @@ public final class RecordingViewModel {
             do {
                 self.activeMeeting = try await self.session.start(
                     title: recordingTitle,
+                    audioRetention: self.audioRetention(),
                     liveAudio: liveAudio
                 )
                 self.applySessionState(self.session.state)
@@ -225,7 +234,7 @@ public final class RecordingViewModel {
         return task
     }
 
-    private func beginStop() -> Task<Void, Never> {
+    private func beginStop(discard: Bool = false) -> Task<Void, Never> {
         isStopping = true
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -234,6 +243,18 @@ public final class RecordingViewModel {
                 self.stopTask = nil
             }
             do {
+                if discard {
+                    try self.session.cancel()
+                    self.activeMeeting = nil
+                    self.lastMeeting = nil
+                    self.pendingFinishedMeetingID = nil
+                    self.hasCustomTitle = false
+                    self.applySessionState(self.session.state)
+                    await self.stopLiveCaptions()
+                    self.liveSegments = []
+                    self.autoDismissToken += 1
+                    return
+                }
                 let meeting = try self.session.stop()
                 self.activeMeeting = nil
                 self.lastMeeting = meeting

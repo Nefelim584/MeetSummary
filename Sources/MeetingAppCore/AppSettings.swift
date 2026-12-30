@@ -8,6 +8,31 @@ public final class AppSettings {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let baseLLM: LLMConfig
 
+    // Machine-specific endpoints are not imported from portable settings or included in diagnostics.
+    public private(set) var provider = LLMProviderProfile()
+
+    public func savedProvider(_ kind: LLMProviderKind) -> LLMProviderProfile? {
+        guard let data = defaults.data(forKey: Keys.provider + "." + kind.rawValue),
+              let stored = try? JSONDecoder().decode(LLMProviderProfile.self, from: data),
+              stored.kind == kind else { return nil }
+        return try? stored.validated()
+    }
+
+    public func activateProvider(_ profile: LLMProviderProfile) throws {
+        let value = try profile.validated()
+        defaults.set(try JSONEncoder().encode(value), forKey: Keys.provider + "." + value.kind.rawValue)
+        defaults.set(value.kind.rawValue, forKey: Keys.provider)
+        provider = value
+    }
+
+    public var privacyDescription: String {
+        let summary = provider.isRemote
+            ? "Remote summaries send text to \(provider.host) after confirmation."
+            : "Summary endpoint: local."
+        let notion = notionCloudExportEnabled ? " Notion text export enabled." : ""
+        return "Audio stays on this Mac. " + summary + notion
+    }
+
     public var vaultPath: String {
         didSet { defaults.set(vaultPath, forKey: Keys.vaultPath) }
     }
@@ -23,12 +48,9 @@ public final class AppSettings {
     public var deleteAudioAfterExport: Bool {
         didSet { defaults.set(deleteAudioAfterExport, forKey: Keys.deleteAudioAfterExport) }
     }
-    public var deleteAudioAfterTranscription: Bool {
+    public var audioRetention: AudioRetentionPolicy {
         didSet {
-            defaults.set(
-                deleteAudioAfterTranscription,
-                forKey: Keys.deleteAudioAfterTranscription
-            )
+            defaults.set(try? JSONEncoder().encode(audioRetention), forKey: Keys.audioRetention)
         }
     }
     public var notionParentPageID: String {
@@ -59,15 +81,19 @@ public final class AppSettings {
         llmContext = defaults.object(forKey: Keys.llmContext) as? Int ?? baseLLM.contextSize
         autoStartLLM = defaults.object(forKey: Keys.autoStartLLM) as? Bool ?? true
         deleteAudioAfterExport = defaults.object(forKey: Keys.deleteAudioAfterExport) as? Bool ?? false
-        deleteAudioAfterTranscription = defaults.object(
-            forKey: Keys.deleteAudioAfterTranscription
-        ) as? Bool ?? false
+        audioRetention = defaults.data(forKey: Keys.audioRetention)
+            .flatMap { try? JSONDecoder().decode(AudioRetentionPolicy.self, from: $0) }?
+            .validated ?? .ephemeral
         notionParentPageID = defaults.string(forKey: Keys.notionParentPageID) ?? ""
         notionCloudExportEnabled = defaults.object(
             forKey: Keys.notionCloudExportEnabled
         ) as? Bool ?? false
         liveCaptionsEnabled = defaults.object(forKey: Keys.liveCaptionsEnabled) as? Bool ?? false
         hasCompletedOnboarding = defaults.bool(forKey: Keys.onboarding)
+        if let name = defaults.string(forKey: Keys.provider), let kind = LLMProviderKind(rawValue: name),
+           let saved = savedProvider(kind) {
+            provider = saved
+        }
     }
 
     public var vaultURL: URL {
@@ -84,7 +110,7 @@ public final class AppSettings {
             llmContext: llmContext,
             autoStartLLM: autoStartLLM,
             deleteAudioAfterExport: deleteAudioAfterExport,
-            deleteAudioAfterTranscription: deleteAudioAfterTranscription,
+            audioRetention: audioRetention,
             asrEngine: AppSettingsSnapshot.defaultASREngine,
             languageHint: AppSettingsSnapshot.defaultLanguageHint,
             liveCaptionsEnabled: liveCaptionsEnabled,
@@ -100,7 +126,7 @@ public final class AppSettings {
         llmContext = value.llmContext
         autoStartLLM = value.autoStartLLM
         deleteAudioAfterExport = value.deleteAudioAfterExport
-        deleteAudioAfterTranscription = value.deleteAudioAfterTranscription
+        audioRetention = value.audioRetention ?? .ephemeral
         liveCaptionsEnabled = value.liveCaptionsEnabled
         notionParentPageID = value.notionParentPageID
         notionCloudExportEnabled = value.notionCloudExportEnabled
@@ -120,12 +146,13 @@ public final class AppSettings {
     }
 
     private enum Keys {
+        static let provider = "settings.llmProvider"
         static let vaultPath = "settings.vaultPath"
         static let llmPort = "settings.llmPort"
         static let llmContext = "settings.llmContext"
         static let autoStartLLM = "settings.autoStartLLM"
         static let deleteAudioAfterExport = "settings.deleteAudioAfterExport"
-        static let deleteAudioAfterTranscription = "settings.deleteAudioAfterTranscription"
+        static let audioRetention = "settings.audioRetention"
         static let notionParentPageID = "settings.notionParentPageID"
         static let notionCloudExportEnabled = "settings.notionCloudExportEnabled"
         static let liveCaptionsEnabled = "settings.liveCaptionsEnabled"

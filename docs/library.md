@@ -53,8 +53,16 @@ meet delete <id> --yes
 - The Obsidian copy goes to `<vault>/MeetSummary/`.
 - `--no-reveal` suppresses Finder reveal.
 - `--delete-audio` is opt-in and removes only `mic.wav`/`system.wav` after a successful export.
-- The app can also delete audio after transcription + diarization (Settings → Privacy). It records
-  `audioDeletedAt` in `meeting.json`; transcript, speakers, summary, and notes remain.
+- The app writes WAVs to disk during capture. By default, Process removes them after transcription
+  and speaker labeling, before summary generation. It records `audioDeletedAt` in `meeting.json`;
+  transcript, speakers, summary, and notes remain. A failed or interrupted job can retry from
+  audio until cleanup, or from the saved transcript after audio deletion.
+- `meet purge-audio --yes` removes expired tracks. The app sweeps on launch and hourly while
+  open. Unfinished default recordings and orphaned capture tracks expire 24 hours after the
+  last audio write. No background service runs when the app is closed.
+- `meet purge-audio --all --yes` also removes **unprocessed, kept, and pre-upgrade audio**
+  immediately. Active capture and processing jobs are skipped. Automatic sweeps leave pre-upgrade
+  meetings alone. Deletion unlinks local files; it cannot erase snapshots or older backups.
 - `meet storage` reports database, recording, audio, and exported Markdown sizes.
 - `meet delete` requires `--yes`. It removes the recording directory and database rows by default;
   the external Obsidian file is kept unless `--delete-export` is passed.
@@ -110,7 +118,9 @@ meet restore ~/Desktop/MeetSummary-backup.tar.gz --yes
 ```
 
 - Backup archives `Recordings/` and a consistent `library.sqlite` snapshot (SQLite `.backup`),
-  excluding models, logs, exports, and the transcription cache.
+  excluding WAVs, models, logs, exports, and the legacy transcription cache. Use
+  `meet backup --include-audio` only if you intend to archive raw recordings. A default
+  backup cannot restore an unprocessed meeting's audio. Backup never deletes the originals.
 - Restore replaces recordings/database when present in the archive, with rollback on failure.
   Quit MeetSummary first; the app must not hold the database open.
 - Settings JSON is exported/imported separately from **Settings → Diagnostics** (Notion token

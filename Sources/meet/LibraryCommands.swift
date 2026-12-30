@@ -243,6 +243,7 @@ struct DeleteCommand: ParsableCommand {
         do {
             let library = try openMeetingLibrary(config: config)
             let record = try library.find(prefix: id)
+            try TranscriptionService.removeLegacyCache(appSupport: config.paths.appSupport)
             try library.delete(
                 meetingID: record.id,
                 recordingsDirectory: config.paths.recordings,
@@ -254,6 +255,30 @@ struct DeleteCommand: ParsableCommand {
             CLIOutput.printError(error.localizedDescription)
             throw ExitCode.failure
         }
+    }
+}
+
+struct PurgeAudioCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "purge-audio",
+        abstract: "Delete expired recording audio, without removing transcripts or notes."
+    )
+
+    @Flag(help: "Also delete unprocessed, kept, and legacy audio immediately.")
+    var all = false
+
+    @Flag(help: "Confirm permanent audio deletion.")
+    var yes = false
+
+    func run() throws {
+        guard yes else { throw ValidationError("Refusing to delete audio without --yes.") }
+        let paths = AppConfig.live().paths
+        Logging.bootstrap(paths: paths)
+        let library = try MeetingLibrary(paths: paths)
+        let result = try MeetingAudioPurgeService.purge(
+            paths: paths, library: library, scope: all ? .all : .expired
+        )
+        print("Deleted \(result.deletedFiles) audio file(s). Skipped \(result.busyMeetings) busy meeting(s).")
     }
 }
 

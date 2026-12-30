@@ -16,6 +16,7 @@ final class AppModel {
     let library: MeetingLibrary?
     let queue: ProcessingQueue
     @ObservationIgnored private let llmSession = LLMSessionManager()
+    @ObservationIgnored private var approvedProvider: LLMProviderProfile?
     @ObservationIgnored private var reloadGeneration: UInt64 = 0
 
     var meetings: [LibraryMeeting] = []
@@ -26,6 +27,8 @@ final class AppModel {
     }
     var errorMessage: String?
     var isExporting = false
+    private(set) var isPurgingAudio = false
+    private(set) var purgeStatus: String?
     var isOnboardingPresented: Bool
     private(set) var dataVersion = 0
 
@@ -41,6 +44,7 @@ final class AppModel {
         let defaultLLMModelPath = config.llm.modelPath
         self.recording = RecordingViewModel(
             session: session,
+            audioRetention: { settings.audioRetention },
             isLiveCaptionsEnabled: { settings.liveCaptionsEnabled },
             makeLiveService: {
                 LiveCaptionService(dependencies: liveDependencies)
@@ -64,7 +68,12 @@ final class AppModel {
             try await self.process(meetingID: meetingID)
         }
 
-        reloadMeetings()
+        Task { [weak self] in
+            repeat {
+                await self?.purgeAudio(.expired)
+                try? await Task.sleep(for: .seconds(3600))
+            } while !Task.isCancelled && self != nil
+        }
         Log.info(.app, "app model ready")
     }
 
@@ -73,7 +82,10 @@ final class AppModel {
         return meetings.first { $0.id == selectedMeetingID }
     }
 
-    func effectiveConfig() -> AppConfig {
+    func effectiveConfig() throws -> AppConfig {
+        let profile = settings.provider
+        let credentials = profile.kind == .localManaged
+            ? LLMCredentials() : try LLMKeyStore(profile: profile).load()
         let customPaths = Paths(
             appSupport: config.paths.appSupport,
             recordings: config.paths.recordings,
@@ -83,7 +95,9 @@ final class AppModel {
         )
         return AppConfig(
             paths: customPaths,
-            llm: settings.llmConfig(base: config.llm)
+            llm: try settings.llmConfig(base: config.llm).configured(
+                profile: profile, credentials: credentials, allowRemote: true
+            )
         )
     }
 
@@ -141,7 +155,51 @@ final class AppModel {
     }
 
     func cancelProcessing() {
-        queue.cancel()
+        guard let id = queue.currentMeetingID else { return }
+        let action = AppPlatformAdapter.confirmProcessingCancellation()
+        guard action != .resume, queue.currentMeetingID == id else { return }
+        let worker = queue.cancel()
+        if action == .discard {
+            Task {
+                await worker?.value
+                await purgeAudio(.meeting(id))
+            }
+        }
+    }
+
+    func purgeAllAudio() {
+        guard !isPurgingAudio, !queue.isRunning, !recording.isBusy, !recording.isRecording,
+              AppPlatformAdapter.confirm(
+                title: "Permanently delete all meeting audio?",
+                message: "Includes older recordings, kept audio and unprocessed meetings. "
+                    + "Transcripts, summaries, notes and existing backups are not removed.",
+                confirmButtonTitle: "Delete All Audio", style: .critical
+              ) else { return }
+        Task { await purgeAudio(.all) }
+    }
+
+    private func purgeAudio(_ scope: MeetingAudioPurgeService.Scope) async {
+        guard let library else {
+            errorMessage = "The meeting library is unavailable."
+            return
+        }
+        isPurgingAudio = true
+        defer { isPurgingAudio = false }
+        let paths = config.paths
+        do {
+            let result = try await Task.detached(priority: .utility) {
+                try MeetingAudioPurgeService.purge(paths: paths, library: library, scope: scope)
+            }.value
+            if case .all = scope {
+                purgeStatus = "Deleted \(result.deletedFiles) files. Skipped \(result.busyMeetings) busy meetings."
+            } else if case .meeting = scope, result.busyMeetings > 0 {
+                errorMessage = "Audio is still in use and could not be discarded."
+            }
+        } catch {
+            errorMessage = "Audio cleanup failed: \(error.localizedDescription)"
+            purgeStatus = errorMessage
+        }
+        reloadMeetings()
     }
 
     func terminateLLMServerForExit() {
@@ -241,12 +299,7 @@ final class AppModel {
                             try? fileManager.removeItem(at: url)
                         }
                     }
-                    try? fileManager.removeItem(
-                        at: appSupport.appendingPathComponent(
-                            "TranscriptionCache",
-                            isDirectory: true
-                        )
-                    )
+                    try TranscriptionService.removeLegacyCache(appSupport: appSupport)
                 }.value
                 selectedMeetingID = nil
                 reloadMeetings(syncFromDisk: false)
@@ -518,27 +571,39 @@ final class AppModel {
         defer { ProcessInfo.processInfo.endActivity(activity) }
 
         let paths = config.paths
+        let llm = try effectiveConfig().llm
+        let profile = llm.profile
+        if profile.isRemote, approvedProvider != profile {
+            let warning = llm.baseURL.scheme == "http" ? "\nWARNING: HTTP is unencrypted." : ""
+            guard AppPlatformAdapter.confirm(
+                title: "External Data Transfer Confirmation",
+                message: "Send the meeting title, speaker names, transcript text and intermediate notes "
+                    + "to \(llm.baseURL.absoluteString) for summaries with \(profile.modelID)? "
+                    + "Audio stays on this Mac. The provider may retain submitted text. "
+                    + "This applies to this profile until you quit MeetSummary." + warning,
+                confirmButtonTitle: "Allow text transfer"
+            ) else { throw CancellationError() }
+            approvedProvider = profile
+        }
         let options = MeetingProcessingOptions(
-            llmConfig: settings.llmConfig(base: config.llm),
+            llmConfig: llm,
             autoStartLLM: settings.autoStartLLM,
-            deleteAudioAfterTranscription: settings.deleteAudioAfterTranscription
+            audioRetention: settings.audioRetention
         )
         let llmSession = self.llmSession
         let pipeline = MeetingProcessingPipeline(paths: paths, llmSession: llmSession)
 
-        let outcome = try await Task.detached(priority: .userInitiated) {
-            try await pipeline.process(
-                meetingID: meetingID,
-                library: library,
-                options: options
-            ) { [weak self] update in
-                Task { @MainActor [weak self] in
-                    self?.queue.update(stage: update.stage, progress: update.fraction)
-                }
+        defer { reloadMeetings(syncFromDisk: false) }
+        let outcome = try await pipeline.process(
+            meetingID: meetingID, library: library, options: options
+        ) { [weak self] update in
+            guard !Task.isCancelled else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.queue.currentMeetingID == meetingID else { return }
+                self.queue.update(stage: update.stage, progress: update.fraction)
+                if update.stage == "Preparing summary…" { self.refreshAfterMutation() }
             }
-        }.value
-
-        reloadMeetings(syncFromDisk: false)
+        }
         Log.info(
             .app,
             "processing finished: \(outcome.summaryUsage.requests) requests, "

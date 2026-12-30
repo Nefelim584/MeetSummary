@@ -43,7 +43,7 @@ struct MeetingBackupTests {
         )
         #expect(restored.restoredRecordings)
         #expect(restored.restoredDatabase)
-        #expect(FileManager.default.fileExists(
+        #expect(!FileManager.default.fileExists(
             atPath: meetingDirectory.appendingPathComponent("mic.wav").path
         ))
         #expect(try sqliteValue(database) == "42")
@@ -141,7 +141,9 @@ struct MeetingBackupTests {
         )
 
         let archive = root.appendingPathComponent("custom.tar.gz")
-        let created = try MeetingBackupService.createBackup(paths: sourcePaths, destination: archive)
+        let created = try MeetingBackupService.createBackup(
+            paths: sourcePaths, destination: archive, includeAudio: true
+        )
         #expect(created.includedRecordings)
         #expect(created.includedDatabase)
 

@@ -23,7 +23,7 @@ struct DoctorView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("MeetSummary Doctor")
                     .font(.title2.bold())
-                Text("Local meeting transcription and summary — audio never leaves this Mac.")
+                Text(AppModel.shared.settings.privacyDescription)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -42,7 +42,10 @@ struct DoctorView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let report = model.report {
+        if let error = model.configurationError {
+            ContentUnavailableView("Provider configuration", systemImage: "exclamationmark.triangle",
+                                   description: Text(error))
+        } else if let report = model.report {
             List(report.checks) { check in
                 DoctorCheckRow(check: check)
             }
@@ -94,20 +97,20 @@ struct DoctorView: View {
 final class DoctorViewModel {
     private(set) var report: DoctorReport?
     private(set) var isRunning = false
-    private let configProvider: @MainActor () -> AppConfig
-
-    init(configProvider: @escaping @MainActor () -> AppConfig = { AppModel.shared.effectiveConfig() }) {
-        self.configProvider = configProvider
-    }
+    private(set) var configurationError: String?
 
     func run() async {
         guard !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
-        let activeConfig = configProvider()
-        report = await Task.detached(priority: .userInitiated) {
-            await Doctor(context: .live(appConfig: activeConfig)).run()
-        }.value
+        configurationError = nil
+        do {
+            let activeConfig = try AppModel.shared.effectiveConfig()
+            report = await Doctor(context: .live(appConfig: activeConfig)).run()
+        } catch {
+            report = nil
+            configurationError = error.localizedDescription
+        }
     }
 }
 
