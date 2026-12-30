@@ -27,7 +27,8 @@ All commands are run from the repository root.
 |---|---|
 | `make build` | `swift build` |
 | `make test` | `swift test` |
-| `make app` | `xcodegen generate` + `xcodebuild` Debug build |
+| `make app` | `xcodegen generate` + `xcodebuild` Debug build, re-sign, install/update `$(APP_INSTALL_DIR)/MeetSummary.app` (default `/Applications`) |
+| `make install-app` | Copy the existing Debug build to `$(APP_INSTALL_DIR)` without rebuilding |
 | `make doctor` | `swift run meet doctor` |
 | `make version` | `swift run meet version` |
 | `make install-cli` | Build release CLI and install as `~/bin/meet` |
@@ -109,9 +110,11 @@ running yet) do not fail the command.
 
 The app is ad-hoc signed for local development, but `make app` re-signs the finished bundle with
 `Scripts/MeetingApp.requirements` so the designated requirement is the bundle ID instead of a
-per-build `cdhash`. This keeps TCC grants across rebuilds. Build through `make app` rather than a
-bare Xcode Run when testing permissions. If permissions were granted before this requirement was
-introduced, reset them once:
+per-build `cdhash`. It then installs the bundle to `/Applications/MeetSummary.app` (override with
+`APP_INSTALL_DIR=...`) and re-registers it with LaunchServices. If the previous copy is still
+running, quit and reopen it to pick up the update. This keeps TCC grants across rebuilds. Build
+through `make app` rather than a bare Xcode Run when testing permissions. If permissions were
+granted before this requirement was introduced, reset them once:
 
 ```bash
 make reset-permissions
