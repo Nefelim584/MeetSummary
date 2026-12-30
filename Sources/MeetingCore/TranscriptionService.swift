@@ -37,16 +37,25 @@ public struct TranscriptionDependencies: Sendable {
             ASRModelInfo.modelFolderName,
             isDirectory: true
         )
-        let vadBaseDirectory = paths.models.deletingLastPathComponent()
+        let modelsDirectory = paths.models
         return TranscriptionDependencies(
             makeEngine: {
                 ParakeetUltraEngine(modelDirectory: modelDirectory)
             },
             makeSegmenter: {
-                let manager = try await VadManager(
-                    config: .default,
-                    modelDirectory: vadBaseDirectory
+                let config = VadConfig.default
+                let loaded = try await DownloadUtils.loadModels(
+                    .vad,
+                    modelNames: Array(ModelNames.VAD.requiredModels),
+                    directory: modelsDirectory,
+                    computeUnits: config.computeUnits
                 )
+                guard let vadModel = loaded[ModelNames.VAD.sileroVadFile] else {
+                    throw SpeechSegmentationError.failed(
+                        "Silero VAD model missing in \(paths.vadModelDirectory.path)"
+                    )
+                }
+                let manager = VadManager(config: config, vadModel: vadModel)
                 return FluidSpeechSegmenter(manager: manager)
             },
             convertAudio: { url in

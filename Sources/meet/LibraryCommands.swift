@@ -231,9 +231,6 @@ struct DeleteCommand: ParsableCommand {
     @Flag(name: .long, help: "Confirm deletion.")
     var yes = false
 
-    @Flag(name: .customLong("keep-files"), help: "Remove the library entry but keep the recording directory.")
-    var keepFiles = false
-
     @Flag(name: .customLong("delete-export"), help: "Also delete the last exported Markdown file.")
     var deleteExport = false
 
@@ -249,13 +246,10 @@ struct DeleteCommand: ParsableCommand {
             try library.delete(
                 meetingID: record.id,
                 recordingsDirectory: config.paths.recordings,
-                deleteFiles: !keepFiles,
+                deleteFiles: true,
                 deleteExport: deleteExport
             )
             print("Deleted \(record.id.uuidString) — \(record.title)")
-            if keepFiles {
-                print("Kept recording directory: \(record.directory)")
-            }
         } catch {
             CLIOutput.printError(error.localizedDescription)
             throw ExitCode.failure
@@ -277,7 +271,10 @@ struct StorageCommand: ParsableCommand {
         Logging.bootstrap(paths: config.paths)
         do {
             let library = try openMeetingLibrary(config: config)
-            let report = try StorageUsage.report(library: library)
+            let report = try StorageUsage.report(
+                library: library,
+                recordingsDirectory: config.paths.recordings
+            )
             if json {
                 try CLIOutput.printJSON(report)
                 return

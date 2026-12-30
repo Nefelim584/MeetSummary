@@ -72,10 +72,7 @@ public struct ModelHealth: Sendable, Equatable {
             missing.append("pyannote diarization (\(diarizationDirectory.path))")
         }
 
-        let vadDirectory = paths.models.appendingPathComponent(
-            "silero-vad-coreml",
-            isDirectory: true
-        )
+        let vadDirectory = paths.vadModelDirectory
         let vadModels = (try? fileManager.contentsOfDirectory(
             at: vadDirectory,
             includingPropertiesForKeys: nil

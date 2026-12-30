@@ -108,6 +108,13 @@ public struct MeetingMetadata: Codable, Sendable, Equatable, Identifiable {
     public func track(_ kind: TrackKind) -> AudioTrackMetadata? {
         tracks.first { $0.kind == kind }
     }
+
+    public func resolvedDirectory(in recordingsDirectory: URL? = nil) -> URL {
+        if let recordingsDirectory {
+            return recordingsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+        }
+        return URL(fileURLWithPath: directory, isDirectory: true)
+    }
 }
 
 public enum MeetingStoreError: Error, LocalizedError, Sendable {
@@ -154,7 +161,11 @@ public enum MeetingMetadataStore {
             let data = try Data(contentsOf: directory.appendingPathComponent(fileName))
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode(MeetingMetadata.self, from: data)
+            var metadata = try decoder.decode(MeetingMetadata.self, from: data)
+            // Always rebase `directory` to the folder we actually loaded from so relocated
+            // recordings and restored backups never point to stale absolute paths.
+            metadata.directory = directory.standardizedFileURL.path
+            return metadata
         } catch {
             throw MeetingStoreError.readFailed(error.localizedDescription)
         }

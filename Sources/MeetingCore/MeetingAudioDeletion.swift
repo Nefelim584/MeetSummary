@@ -36,6 +36,7 @@ public enum MeetingAudioDeletion {
         }
 
         var updated = meeting
+        updated.directory = meetingDirectory.standardizedFileURL.path
         updated.updatedAt = Date()
         updated.audioDeletedAt = Date()
         try MeetingMetadataStore.write(updated, to: meetingDirectory)
