@@ -168,6 +168,46 @@ struct MeetCLITests {
         #expect(text.stdout.contains("We should ship v1.0 on Friday."))
     }
 
+    @Test func providerKeyAndEchoedPromptStayOutOfCLIAndDiagnosticLogs() async throws {
+        let fixture = try CLIFixture()
+        defer { fixture.cleanup() }
+        let server = try LoopbackLLMStubServer()
+        defer { server.stop() }
+        let result = await fixture.run([
+            "llm", "check", "--provider", "openai-compatible", "--llm-url", server.baseURLString + "/reject/v1",
+            "--api-key-env", "MEETSUM_TEST_KEY", "--model", "stub-qwen-4b",
+            "--prompt", "synthetic-private-prompt", "--json",
+        ], environmentOverrides: ["MEETSUM_TEST_KEY": "synthetic-private-key"])
+        #expect(!result.succeeded)
+        let report = try parseJSONObject(result.stdout)
+        #expect(report["running"] as? Bool == true)
+        #expect((report["error"] as? String)?.contains("401") == true)
+        let staged = fixture.root.appendingPathComponent("Diagnostics")
+        let copied = try DiagnosticsReport.copyRedactedLogs(from: fixture.paths.logs, to: staged)
+        try #require(copied > 0)
+        let log = try String(contentsOf: staged.appendingPathComponent("meet.log"), encoding: .utf8)
+        for output in [result.stdout, result.stderr, log] {
+            #expect(!output.contains("synthetic-private-key"))
+            #expect(!output.contains("synthetic-private-prompt"))
+        }
+    }
+
+    @Test func summarizeUsesSelectedModelWithoutManagedLauncher() async throws {
+        let fixture = try CLIFixture()
+        defer { fixture.cleanup() }
+        let server = try LoopbackLLMStubServer()
+        defer { server.stop() }
+        let result = await fixture.run([
+            "summarize", fixture.meeting.id.uuidString, "--provider", "openai-compatible",
+            "--llm-url", server.baseURLString + "/v1", "--model", "stub-qwen-4b",
+            "--start-llm", "--json",
+        ], environmentOverrides: ["MEETSUM_LLM_BIN": fixture.root.appendingPathComponent("absent").path])
+        try #require(result.succeeded, "stderr: \(result.stderr)")
+        let summary = try #require(SummaryStore.loadIfPresent(from: fixture.meeting.resolvedDirectory()))
+        #expect(summary.model == "stub-qwen-4b")
+        #expect(summary.decisions == ["Ship v1.0 on Friday"])
+    }
+
     @Test func backupAndRestoreAcrossRelocatedAppSupport() async throws {
         let source = try CLIFixture()
         defer { source.cleanup() }
@@ -521,7 +561,13 @@ private final class LoopbackLLMStubServer: @unchecked Sendable {
         let firstLine = request.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
 
         let body: String
-        if firstLine.contains("/v1/models") {
+        var status = "200 OK"
+        if firstLine.contains("/reject/v1/chat/completions") {
+            // Only return 401 if the CLI actually sent the variable's value as a bearer token.
+            let hasKey = request.lowercased().contains("authorization: bearer synthetic-private-key\r\n")
+            status = hasKey ? "401 Unauthorized" : "403 Forbidden"
+            body = #"{"error":"synthetic-private-key synthetic-private-prompt"}"#
+        } else if firstLine.contains("/v1/models") {
             body = #"{"object":"list","data":[{"id":"stub-qwen-4b","object":"model"}]}"#
         } else if firstLine.contains("/v1/chat/completions") {
             let innerSummary: [String: Any] = [
@@ -560,7 +606,7 @@ private final class LoopbackLLMStubServer: @unchecked Sendable {
             body = #"{"status":"ok"}"#
         }
 
-        let response = "HTTP/1.1 200 OK\r\n"
+        let response = "HTTP/1.1 \(status)\r\n"
             + "Content-Type: application/json\r\n"
             + "Content-Length: \(body.utf8.count)\r\n"
             + "Connection: close\r\n\r\n"

@@ -22,13 +22,14 @@
 MeetSummary is a native macOS app and CLI for local meeting intelligence. It captures the
 microphone and system audio as **two independent tracks**, transcribes them on-device with
 **Parakeet TDT 0.6B**, separates remote speakers with **pyannote community-1**, and writes a
-structured summary with a **local Qwen 4B** model through `llama.cpp`.
+structured summary with a **local Qwen 4B** model through `llama.cpp` by default.
 
 The result is a normal Markdown note in your Obsidian vault, a browsable local meeting library,
 and an optional Notion handoff. There is no account, no telemetry, and no cloud ASR.
 
-> **Privacy model:** the core pipeline is local. Model downloads and the opt-in Notion export are
-> the only network paths. Notion uploads text — never audio — and is off by default.
+> **Privacy model:** audio processing always runs locally. Summaries are local by default.
+> A remote LLM receives meeting text only after opt-in. Notion export is a separate opt-in.
+> Neither sends audio. Model downloads and provider connection checks also use the network.
 
 ## Why it feels different
 
@@ -37,7 +38,7 @@ and an optional Notion handoff. There is no account, no telemetry, and no cloud 
 | Audio path | Two tracks, never mixed | One mixed stream |
 | ASR | Parakeet 0.6B on Apple silicon / ANE | Cloud API |
 | Diarization | pyannote community-1, local CoreML | Cloud |
-| Summary | Local Qwen 4B via `llama.cpp` | Cloud LLM |
+| Summary | Local Qwen 4B or your chosen API / GPU server | Cloud LLM |
 | Storage | Your Mac + your Obsidian vault | Vendor account |
 | Live captions | Optional sliding-window ASR | Usually cloud |
 | Export | Markdown, Obsidian, Notion (opt-in) | Vendor lock-in |
@@ -117,12 +118,21 @@ Enable it in **Settings → Live captions**. Design details and limits are in
 | Path | Where it goes | Default |
 |---|---|---|
 | Microphone / system audio | Local disk only | Always |
-| ASR, diarization, summary | Local CPU / ANE / GPU | Always |
+| ASR and diarization | Local CPU / ANE / GPU | Always |
+| Summary | Local by default; optional provider receives title, speaker names, transcript text and intermediate notes | Remote off |
 | Model download | Model host → `~/Library/Application Support` | First use |
 | Obsidian export | Local vault folder | On demand |
 | Notion export | `api.notion.com` (text: title, summary, transcript) | Off; explicit token + toggle |
 
 There is no analytics, no crash upload, and no cloud fallback. Logs redact transcript text.
+
+### Optional summary providers
+
+In **Settings → LLM Provider**, select OpenAI-compatible / Self-hosted GPU, Anthropic, or Ollama.
+Enter the API base URL, authentication and context window. Test the connection to list models,
+or enter a model ID manually. **Save & use provider** stores credentials in the macOS Keychain.
+The app confirms external text transfer before processing. Selecting Local restores managed
+`llama.cpp`. CLI flags, self-hosted examples and HTTP risks: [summarization](docs/summarization.md).
 
 ## Quick start
 

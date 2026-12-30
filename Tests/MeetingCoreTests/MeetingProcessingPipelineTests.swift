@@ -33,6 +33,37 @@ struct MeetingProcessingPipelineTests {
         #expect(state.events() == ["health"])
     }
 
+    @Test(arguments: ["https://gpu.example/v1", "http://127.0.0.1:11434/v1"])
+    func externalProvidersNeverLaunchLocalServerEvenWhenDiscoveryFails(_ endpoint: String) async throws {
+        let config = try Self.testLLMConfig.configured(
+            profile: LLMProviderProfile(kind: .openAICompatible, baseURL: endpoint, modelID: "external"),
+            allowRemote: true
+        )
+        let state = SessionSpy()
+        let manager = LLMSessionManager(
+            checkHealth: { _ in
+                state.record("discovery")
+                return .down(reason: "HTTP 403")
+            },
+            startServer: { _, _ in state.record("start") },
+            waitForHealth: { _, _ in
+                state.record("wait")
+                return .up(models: ["local"])
+            },
+            stopServer: { state.record("stop") }
+        )
+        let logs = FileManager.default.temporaryDirectory
+        let session = try await manager.withSession(config: config, logsDirectory: logs, autoStart: true) { $0 }
+        #expect(!session.startedTemporarily)
+        #expect(session.health == .down(reason: "HTTP 403"))
+
+        // A completion-only key must work even when the provider forbids discovery.
+        try await manager.withSummarySession(config: config, logsDirectory: logs, autoStart: true) {
+            state.record("completion")
+        }
+        #expect(state.events() == ["discovery", "completion"])
+    }
+
     @Test func llmSessionManagerStopsTemporaryServerOnSuccessAndError() async throws {
         let state = SessionSpy()
         let manager = LLMSessionManager(

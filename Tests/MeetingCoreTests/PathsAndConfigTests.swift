@@ -175,7 +175,7 @@ struct PathsAndConfigTests {
         )
         #expect(rejected.host == "127.0.0.1")
 
-        let allowed = LLMConfig.live(
+        let legacyOverride = LLMConfig.live(
             environment: [
                 "MEETSUM_LLM_HOST": "192.168.1.50",
                 "MEETSUM_LLM_ALLOW_REMOTE": "1",
@@ -183,7 +183,54 @@ struct PathsAndConfigTests {
             ],
             homeDirectory: home
         )
-        #expect(allowed.host == "192.168.1.50")
+        #expect(legacyOverride.host == "127.0.0.1")
+    }
+
+    @Test func remoteOptInAndPlaintextOptInAreIndependent() throws {
+        let base = LLMConfig.live(environment: [:], homeDirectory: home)
+        var profile = LLMProviderProfile(
+            kind: .openAICompatible, baseURL: "http://192.168.1.50:8000", modelID: "gpu"
+        )
+        #expect(throws: LLMConfigError.self) {
+            try base.configured(profile: profile, allowRemote: true)
+        }
+        profile.allowInsecureHTTP = true
+        #expect(throws: LLMConfigError.nonLoopbackHost("192.168.1.50")) {
+            try base.configured(profile: profile)
+        }
+        let allowed = try base.configured(profile: profile, allowRemote: true)
+        #expect(allowed.chatCompletionsURL.absoluteString == "http://192.168.1.50:8000/v1/chat/completions")
+        #expect(allowed.profile.modeLabel == "Remote: 192.168.1.50")
+        profile.baseURL = "http://localhost:8000"
+        profile.allowInsecureHTTP = false
+        let loopback = try base.configured(profile: profile)
+        #expect(!loopback.profile.isRemote)
+        #expect(!loopback.isManaged)
+    }
+
+    @Test(arguments: [
+        "https://user:secret@example.com", "https://example.com/v1?key=secret",
+        "https://example.com/#secret", "http://127.0.0.1.evil.example", "http://localhost%00.example",
+    ])
+    func invalidOrInsecureEndpointsAreRejectedBeforeDiscovery(_ url: String) {
+        let profile = LLMProviderProfile(kind: .openAICompatible, baseURL: url)
+        #expect(throws: LLMConfigError.self) { try profile.validated(requireModel: false) }
+    }
+
+    @Test func rejectsMissingKeysAndUnsafeHeaderOverrides() {
+        let base = LLMConfig.live(environment: [:], homeDirectory: home)
+        let profile = LLMProviderProfile(
+            kind: .anthropic, baseURL: "https://api.anthropic.com", modelID: "test"
+        )
+        for credentials in [
+            LLMCredentials(), LLMCredentials(apiKey: "key\r\nHost: invalid"),
+            LLMCredentials(apiKey: "key", extraHeaders: ["Host": "invalid"]),
+            LLMCredentials(apiKey: "key", extraHeaders: ["X-API-Key": "overridden"]),
+        ] {
+            #expect(throws: LLMConfigError.self) {
+                try base.configured(profile: profile, credentials: credentials, allowRemote: true)
+            }
+        }
     }
 
     @Test func llmConfigOverridingEndpointPreservesSchemePathAndDefaultPort() throws {

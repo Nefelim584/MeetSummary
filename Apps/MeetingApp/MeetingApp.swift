@@ -25,10 +25,7 @@ struct MeetingApp: App {
                         .applicationName: "MeetSummary",
                         .applicationVersion: AppInfo.version,
                         .version: AppInfo.build,
-                        .credits: NSAttributedString(
-                            string: "Local meeting intelligence for macOS.\n"
-                                + "Audio stays on this Mac unless you export text to Notion."
-                        ),
+                        .credits: NSAttributedString(string: app.settings.privacyDescription),
                     ])
                 }
             }

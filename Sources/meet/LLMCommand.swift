@@ -5,7 +5,7 @@ import MeetingCore
 struct LLMCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "llm",
-        abstract: "Inspect the local llm server.",
+        abstract: "Inspect an LLM provider.",
         subcommands: [LLMCheckCommand.self]
     )
 }
@@ -22,6 +22,8 @@ struct LLMCheckCommand: AsyncParsableCommand {
     )
     var start = false
 
+    @OptionGroup var provider: LLMArguments
+
     @Option(name: .long, help: "Prompt to send after the health check.")
     var prompt: String?
 
@@ -32,12 +34,13 @@ struct LLMCheckCommand: AsyncParsableCommand {
         let config = AppConfig.live()
         Logging.bootstrap(paths: config.paths)
 
-        let client = LLMClient(config: config.llm)
+        let llm = try provider.resolve(base: config.llm, completion: prompt != nil)
+        let client = LLMClient(config: llm)
         let sessionManager = LLMSessionManager()
         let report: LLMCheckReport
         do {
             report = try await sessionManager.withSession(
-                config: config.llm,
+                config: llm,
                 logsDirectory: config.paths.logs,
                 autoStart: start,
                 startupTimeout: 120
@@ -45,9 +48,9 @@ struct LLMCheckCommand: AsyncParsableCommand {
                 guard case .up(let models) = session.health else {
                     let reason = session.health.reason ?? "not reachable"
                     let message = "LLM server is not reachable at "
-                        + "\(config.llm.modelsURL.absoluteString): \(reason)"
+                        + "\(llm.modelsURL.absoluteString): \(reason)"
                     return LLMCheckReport(
-                        url: config.llm.modelsURL.absoluteString,
+                        url: llm.modelsURL.absoluteString,
                         running: false,
                         models: [],
                         startedByCLI: session.startedTemporarily,
@@ -69,7 +72,7 @@ struct LLMCheckCommand: AsyncParsableCommand {
                     }
                 }
                 return LLMCheckReport(
-                    url: config.llm.modelsURL.absoluteString,
+                    url: llm.modelsURL.absoluteString,
                     running: true,
                     models: models,
                     startedByCLI: session.startedTemporarily,
@@ -81,10 +84,10 @@ struct LLMCheckCommand: AsyncParsableCommand {
                 )
             }
         } catch {
-            let message = "Could not start llm: \(error.localizedDescription)"
+            let message = "LLM check failed: \(error.localizedDescription)"
             try emit(
                 LLMCheckReport(
-                    url: config.llm.modelsURL.absoluteString,
+                    url: llm.modelsURL.absoluteString,
                     running: false,
                     models: [],
                     startedByCLI: false,
@@ -100,9 +103,9 @@ struct LLMCheckCommand: AsyncParsableCommand {
 
         try emit(report)
         if !report.running {
-            if !json {
+            if !json, llm.isManaged {
                 print("Start it in another terminal:")
-                print("  \(config.llm.launchCommand)")
+                print("  \(llm.launchCommand)")
             }
             throw ExitCode.failure
         }
@@ -124,7 +127,7 @@ struct LLMCheckCommand: AsyncParsableCommand {
         }
 
         print("LLM server: \(report.url)")
-        print("Status: running\(report.startedByCLI ? " (temporary; stopping after this command)" : "")")
+        print("Status: \(report.running ? "running" : "unavailable")\(report.startedByCLI ? " (temporary; stopping after this command)" : "")")
         print("Models: \(report.models.isEmpty ? "none reported" : report.models.joined(separator: ", "))")
         if let response = report.response {
             let tokens = report.completionTokens.map(String.init) ?? "?"
@@ -134,7 +137,7 @@ struct LLMCheckCommand: AsyncParsableCommand {
             print(response)
         }
         if let error = report.error {
-            CLIOutput.printError("Prompt failed: \(error)")
+            CLIOutput.printError(error)
         }
     }
 }

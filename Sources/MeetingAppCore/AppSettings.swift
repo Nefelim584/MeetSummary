@@ -8,6 +8,31 @@ public final class AppSettings {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let baseLLM: LLMConfig
 
+    // Machine-specific endpoints are not imported from portable settings or included in diagnostics.
+    public private(set) var provider = LLMProviderProfile()
+
+    public func savedProvider(_ kind: LLMProviderKind) -> LLMProviderProfile? {
+        guard let data = defaults.data(forKey: Keys.provider + "." + kind.rawValue),
+              let stored = try? JSONDecoder().decode(LLMProviderProfile.self, from: data),
+              stored.kind == kind else { return nil }
+        return try? stored.validated()
+    }
+
+    public func activateProvider(_ profile: LLMProviderProfile) throws {
+        let value = try profile.validated()
+        defaults.set(try JSONEncoder().encode(value), forKey: Keys.provider + "." + value.kind.rawValue)
+        defaults.set(value.kind.rawValue, forKey: Keys.provider)
+        provider = value
+    }
+
+    public var privacyDescription: String {
+        let summary = provider.isRemote
+            ? "Remote summaries send text to \(provider.host) after confirmation."
+            : "Summary endpoint: local."
+        let notion = notionCloudExportEnabled ? " Notion text export enabled." : ""
+        return "Audio stays on this Mac. " + summary + notion
+    }
+
     public var vaultPath: String {
         didSet { defaults.set(vaultPath, forKey: Keys.vaultPath) }
     }
@@ -65,6 +90,10 @@ public final class AppSettings {
         ) as? Bool ?? false
         liveCaptionsEnabled = defaults.object(forKey: Keys.liveCaptionsEnabled) as? Bool ?? false
         hasCompletedOnboarding = defaults.bool(forKey: Keys.onboarding)
+        if let name = defaults.string(forKey: Keys.provider), let kind = LLMProviderKind(rawValue: name),
+           let saved = savedProvider(kind) {
+            provider = saved
+        }
     }
 
     public var vaultURL: URL {
@@ -117,6 +146,7 @@ public final class AppSettings {
     }
 
     private enum Keys {
+        static let provider = "settings.llmProvider"
         static let vaultPath = "settings.vaultPath"
         static let llmPort = "settings.llmPort"
         static let llmContext = "settings.llmContext"

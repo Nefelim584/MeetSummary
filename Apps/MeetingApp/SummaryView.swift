@@ -14,6 +14,7 @@ struct SummaryView: View {
                 HStack {
                     Text("Summary")
                         .font(.title3.bold())
+                    ProviderBadge(profile: app.settings.provider)
                     Spacer()
                     Button {
                         app.copySelectedMarkdown()
@@ -79,7 +80,7 @@ struct SummaryView: View {
                     ContentUnavailableView {
                         Label("No summary yet", systemImage: "text.quote")
                     } description: {
-                        Text("Process this meeting to generate local notes.")
+                        Text("Process this meeting to generate notes with the selected provider.")
                     } actions: {
                         Button("Process meeting") { app.enqueueProcessing() }
                             .disabled(app.queue.isRunning)

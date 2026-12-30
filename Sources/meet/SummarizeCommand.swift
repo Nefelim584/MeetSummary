@@ -16,7 +16,7 @@ struct SummaryDryRunReport: Codable {
 struct SummarizeCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "summarize",
-        abstract: "Generate structured notes with the local LLM."
+        abstract: "Generate structured notes locally or with an explicitly selected LLM."
     )
 
     @Argument(help: "Meeting ID or unique prefix.")
@@ -28,14 +28,7 @@ struct SummarizeCommand: AsyncParsableCommand {
     @Flag(name: .customLong("dry-run"), help: "Print chunking and token estimates without calling the LLM.")
     var dryRun = false
 
-    @Option(name: .customLong("llm-url"), help: "Attach to an existing OpenAI-compatible server URL.")
-    var llmURL: String?
-
-    @Flag(name: .customLong("allow-remote-llm"), help: "Allow --llm-url to target a non-loopback host.")
-    var allowRemoteLLM = false
-
-    @Option(name: .long, help: "Override LLM context window size in tokens (minimum 2048).")
-    var context: Int?
+    @OptionGroup var provider: LLMArguments
 
     @Flag(name: .customLong("start-llm"), help: "Start a temporary llm server if one is not running.")
     var startLLM = false
@@ -58,22 +51,7 @@ struct SummarizeCommand: AsyncParsableCommand {
             let transcript = try TranscriptStore.load(from: directory)
             let speakers = SpeakerStore.loadIfPresent(from: directory)
 
-            if let context, context < 2_048 {
-                throw ValidationError("--context must be at least 2048.")
-            }
-
-            let baseLLM = context.map { config.llm.withContextSize($0) } ?? config.llm
-            let llmConfig: LLMConfig
-            if let llmURL {
-                let allowRemote = allowRemoteLLM || LLMConfig.allowsRemoteEnvironment()
-                llmConfig = try baseLLM.overridingEndpoint(
-                    urlString: llmURL,
-                    allowRemote: allowRemote
-                )
-            } else {
-                llmConfig = baseLLM
-            }
-
+            let llmConfig = try provider.resolve(base: config.llm, completion: true)
             let summaryOptions = SummaryOptions.forContextSize(llmConfig.contextSize)
             let service = SummaryService(client: LLMClient(config: llmConfig))
             let plan = service.plan(
@@ -122,21 +100,12 @@ struct SummarizeCommand: AsyncParsableCommand {
                 CLIOutput.printProgress(message)
             }
             let sessionManager = LLMSessionManager()
-            let result = try await sessionManager.withSession(
+            let result = try await sessionManager.withSummarySession(
                 config: llmConfig,
                 logsDirectory: config.paths.logs,
-                autoStart: startLLM && llmURL == nil,
-                startupTimeout: 120,
+                autoStart: startLLM,
                 onStarting: { CLIOutput.printProgress("starting local llm server…") }
-            ) { session in
-                guard session.health.isUp else {
-                    let reason = session.health.reason ?? "not reachable"
-                    throw SummaryCommandError.serverUnavailable(
-                        llmConfig.modelsURL.absoluteString,
-                        reason,
-                        llmConfig.launchCommand
-                    )
-                }
+            ) {
                 return try await service.summarize(
                     meeting: meeting,
                     transcript: transcript,
@@ -202,17 +171,6 @@ struct SummarizeCommand: AsyncParsableCommand {
         } catch {
             CLIOutput.printError(error.localizedDescription)
             throw ExitCode.failure
-        }
-    }
-}
-
-enum SummaryCommandError: Error, LocalizedError {
-    case serverUnavailable(String, String, String)
-
-    var errorDescription: String? {
-        switch self {
-        case .serverUnavailable(let url, let reason, let launch):
-            return "LLM server is not reachable at \(url): \(reason)\nStart it with:\n  \(launch)"
         }
     }
 }

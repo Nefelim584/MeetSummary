@@ -150,7 +150,7 @@ public struct DoctorContext: Sendable {
                 )
             },
             checkLLMHealth: {
-                await LLMClient(config: config).health()
+                await LLMClient(config: config).health(timeout: config.isManaged ? 2 : 12)
             }
         )
     }
@@ -172,7 +172,7 @@ public struct Doctor: Sendable {
         checks.append(await checkXcode())
         checks.append(checkMicrophone())
         checks.append(checkSystemAudio())
-        checks.append(await checkLLMBinary())
+        if context.llmConfig.isManaged { checks.append(await checkLLMBinary()) }
         checks.append(checkModels())
         checks.append(await checkLLMEndpoint(startIfNeeded: startLLMServer))
         checks.append(checkDirectory(
@@ -504,19 +504,15 @@ public struct Doctor: Sendable {
             )
         }
 
-        let model = context.llmConfig.modelPath
+        let model = context.llmConfig.isManaged ? context.llmConfig.modelPath : nil
         let health = ModelHealth.check(paths: context.paths, llmModelPath: model)
-        let size = (try? FileManager.default.attributesOfItem(atPath: model.path)[.size])
-            .flatMap { $0 as? NSNumber }?.int64Value
-        let sizeText = size.map(Format.bytes) ?? "size unknown"
-
-        if health.isReadyForSummary {
+        if health.isReadyForProcessing && (model == nil || health.llm) {
             return DoctorCheck(
                 id: "models",
                 title: "Model directory",
                 status: .pass,
-                detail: "\(modelsDirectory.path) writable; Parakeet, pyannote, Silero VAD, "
-                    + "and LLM (\(sizeText)) present"
+                detail: "\(modelsDirectory.path) writable; Parakeet, pyannote and Silero VAD present. "
+                    + (model == nil ? "No local GGUF required." : "Local LLM present.")
             )
         }
 
@@ -525,14 +521,24 @@ public struct Doctor: Sendable {
             title: "Model directory",
             status: .fail,
             detail: "Missing: " + (health.missing.joined(separator: "; ")),
-            remediation: "Open onboarding and download the missing models; "
-                + "set MEETSUM_LLM_MODEL for the GGUF if needed."
+            remediation: "Open onboarding and download the missing models."
+                + (model == nil ? "" : " Set MEETSUM_LLM_MODEL for the GGUF if needed.")
         )
     }
 
     private func checkLLMEndpoint(startIfNeeded: Bool) async -> DoctorCheck {
         let config = context.llmConfig
         let endpoint = config.modelsURL.absoluteString
+        if !config.isManaged {
+            let health = await context.checkLLMHealth()
+            return DoctorCheck(
+                id: "llm.endpoint", title: config.profile.kind.title,
+                status: health.isUp ? .pass : .warn,
+                detail: "\(config.profile.modeLabel) · \(config.summaryModel) · "
+                    + (health.reason ?? "Retrieved \(health.models.count) models"),
+                remediation: health.isUp ? nil : "Check the provider URL, credentials and model-list access."
+            )
+        }
         let controller = LLMServerController()
         let sessionManager = LLMSessionManager(
             checkHealth: { _ in await self.context.checkLLMHealth() },

@@ -4,14 +4,17 @@ import Foundation
 public enum LLMConfigError: Error, Sendable, Equatable, LocalizedError {
     case invalidEndpointURL(String)
     case nonLoopbackHost(String)
+    case provider(String)
 
     public var errorDescription: String? {
         switch self {
-        case .invalidEndpointURL(let raw):
-            return "Invalid LLM URL '\(raw)': must be an http:// or https:// URL with a host."
+        case .invalidEndpointURL:
+            return "Invalid LLM base URL. Use HTTP(S) without credentials, query, or fragment."
+        case .provider(let reason):
+            return reason
         case .nonLoopbackHost(let host):
             return "Refusing non-loopback LLM host '\(host)'. Use localhost/127.0.0.1/::1, "
-                + "or pass --allow-remote-llm (or set MEETSUM_LLM_ALLOW_REMOTE=1) to opt in."
+                + "or pass --allow-remote-llm to opt in."
         }
     }
 }
@@ -21,11 +24,14 @@ public struct LLMConfig: Sendable, Equatable {
     public let preset: String
     public let host: String
     public let port: Int
-    public let contextSize: Int
+    public private(set) var contextSize: Int
     public let gpuLayers: Int
     public let threads: Int
     public let modelPath: URL
-    public let endpointURL: URL?
+    public private(set) var profile = LLMProviderProfile()
+    private(set) var credentials = LLMCredentials()
+    public var isManaged: Bool { profile.kind == .localManaged }
+    public var summaryModel: String { isManaged ? modelPath.lastPathComponent : profile.modelID }
 
     public init(
         executable: URL,
@@ -35,24 +41,21 @@ public struct LLMConfig: Sendable, Equatable {
         contextSize: Int = 16384,
         gpuLayers: Int = 32,
         threads: Int = 8,
-        modelPath: URL,
-        endpointURL: URL? = nil
+        modelPath: URL
     ) {
         self.executable = executable
         self.preset = preset
         self.host = host
         self.port = port
         self.contextSize = contextSize
+        self.profile.contextSize = contextSize
         self.gpuLayers = gpuLayers
         self.threads = threads
         self.modelPath = modelPath
-        self.endpointURL = endpointURL
     }
 
     public var baseURL: URL {
-        if let endpointURL {
-            return endpointURL
-        }
+        if !isManaged { return URL(string: profile.baseURL)! }
         var components = URLComponents()
         components.scheme = "http"
         components.host = host
@@ -64,6 +67,7 @@ public struct LLMConfig: Sendable, Equatable {
         var host = rawHost
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        guard host.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
         if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
             host = String(host.dropFirst().dropLast())
         }
@@ -92,85 +96,57 @@ public struct LLMConfig: Sendable, Equatable {
         return false
     }
 
-    public static func allowsRemoteEnvironment(
-        _ environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> Bool {
-        guard let raw = environment["MEETSUM_LLM_ALLOW_REMOTE"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        else {
-            return false
-        }
-        return raw == "1" || raw == "true" || raw == "yes"
+    public func overridingEndpoint(
+        urlString: String, allowRemote: Bool = false
+    ) throws -> LLMConfig {
+        try configured(
+            profile: LLMProviderProfile(kind: .openAICompatible, baseURL: urlString,
+                                        modelID: "local", contextSize: contextSize),
+            allowRemote: allowRemote
+        )
     }
 
-    public func overridingEndpoint(
-        urlString: String,
-        allowRemote: Bool = false
+    public func configured(
+        profile: LLMProviderProfile, credentials: LLMCredentials = LLMCredentials(),
+        allowRemote: Bool = false, requireModel: Bool = true
     ) throws -> LLMConfig {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard
-            let components = URLComponents(string: trimmed),
-            let scheme = components.scheme?.lowercased(),
-            scheme == "http" || scheme == "https",
-            let rawHost = components.host,
-            !rawHost.isEmpty
-        else {
-            throw LLMConfigError.invalidEndpointURL(urlString)
-        }
-
-        if !allowRemote && !Self.isLoopbackHost(rawHost) {
-            throw LLMConfigError.nonLoopbackHost(rawHost)
-        }
-
-        var normalized = URLComponents()
-        normalized.scheme = scheme
-        normalized.host = rawHost
-        normalized.port = components.port
-        var path = components.path
-        while path.count > 1 && path.hasSuffix("/") {
-            path.removeLast()
-        }
-        normalized.path = path == "/" ? "" : path
-
-        guard let resolvedBaseURL = normalized.url else {
-            throw LLMConfigError.invalidEndpointURL(urlString)
-        }
-
-        let effectivePort = components.port ?? (scheme == "https" ? 443 : 80)
-        return LLMConfig(
-            executable: executable,
-            preset: preset,
-            host: rawHost,
-            port: effectivePort,
-            contextSize: contextSize,
-            gpuLayers: gpuLayers,
-            threads: threads,
-            modelPath: modelPath,
-            endpointURL: resolvedBaseURL
+        let profile = try profile.validated(requireModel: requireModel)
+        guard profile.kind != .localManaged else { return self }
+        let url = URL(string: profile.baseURL)!
+        let host = url.host!
+        guard !profile.isRemote || allowRemote else { throw LLMConfigError.nonLoopbackHost(host) }
+        try credentials.validate(for: profile)
+        var config = LLMConfig(
+            executable: executable, preset: preset, host: host,
+            port: url.port ?? (url.scheme == "https" ? 443 : 80), contextSize: profile.contextSize,
+            gpuLayers: gpuLayers, threads: threads, modelPath: modelPath
         )
+        config.profile = profile
+        config.credentials = credentials
+        return config
     }
 
     public func withContextSize(_ newContextSize: Int) -> LLMConfig {
-        LLMConfig(
-            executable: executable,
-            preset: preset,
-            host: host,
-            port: port,
-            contextSize: max(2_048, newContextSize),
-            gpuLayers: gpuLayers,
-            threads: threads,
-            modelPath: modelPath,
-            endpointURL: endpointURL
-        )
+        var config = self
+        config.contextSize = max(2_048, newContextSize)
+        config.profile.contextSize = config.contextSize
+        return config
+    }
+
+    private var apiRoot: URL {
+        baseURL.lastPathComponent == "v1" ? baseURL : baseURL.appendingPathComponent("v1")
     }
 
     public var modelsURL: URL {
-        baseURL.appendingPathComponent("v1/models")
+        if profile.kind == .ollamaNative {
+            let root = baseURL.lastPathComponent == "v1" ? baseURL.deletingLastPathComponent() : baseURL
+            return root.appendingPathComponent("api/tags")
+        }
+        return apiRoot.appendingPathComponent("models")
     }
 
     public var chatCompletionsURL: URL {
-        baseURL.appendingPathComponent("v1/chat/completions")
+        apiRoot.appendingPathComponent(profile.kind == .anthropic ? "messages" : "chat/completions")
     }
 
     public var serverArguments: [String] {
@@ -234,13 +210,12 @@ public struct LLMConfig: Sendable, Equatable {
 
         let requestedHost = value("MEETSUM_LLM_HOST") ?? "127.0.0.1"
         let host: String
-        if isLoopbackHost(requestedHost) || allowsRemoteEnvironment(environment) {
+        if isLoopbackHost(requestedHost) {
             host = requestedHost
         } else {
             Log.error(
                 .llm,
-                "ignoring non-loopback MEETSUM_LLM_HOST '\(requestedHost)' without "
-                    + "MEETSUM_LLM_ALLOW_REMOTE=1; falling back to 127.0.0.1"
+                "Managed LLM is loopback-only. Choose an external provider to use a remote host."
             )
             host = "127.0.0.1"
         }

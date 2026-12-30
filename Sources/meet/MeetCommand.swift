@@ -6,7 +6,7 @@ struct Meet: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meet",
         abstract: "Local meeting transcription and summary.",
-        discussion: "All processing stays on this Mac. See todo.md for the phase plan.",
+        discussion: "Audio processing is local. Remote summary providers require explicit opt-in.",
         version: "\(AppInfo.version) (\(AppInfo.build))",
         subcommands: [
             VersionCommand.self,

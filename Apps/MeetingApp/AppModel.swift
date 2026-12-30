@@ -16,6 +16,7 @@ final class AppModel {
     let library: MeetingLibrary?
     let queue: ProcessingQueue
     @ObservationIgnored private let llmSession = LLMSessionManager()
+    @ObservationIgnored private var approvedProvider: LLMProviderProfile?
     @ObservationIgnored private var reloadGeneration: UInt64 = 0
 
     var meetings: [LibraryMeeting] = []
@@ -81,7 +82,10 @@ final class AppModel {
         return meetings.first { $0.id == selectedMeetingID }
     }
 
-    func effectiveConfig() -> AppConfig {
+    func effectiveConfig() throws -> AppConfig {
+        let profile = settings.provider
+        let credentials = profile.kind == .localManaged
+            ? LLMCredentials() : try LLMKeyStore(profile: profile).load()
         let customPaths = Paths(
             appSupport: config.paths.appSupport,
             recordings: config.paths.recordings,
@@ -91,7 +95,9 @@ final class AppModel {
         )
         return AppConfig(
             paths: customPaths,
-            llm: settings.llmConfig(base: config.llm)
+            llm: try settings.llmConfig(base: config.llm).configured(
+                profile: profile, credentials: credentials, allowRemote: true
+            )
         )
     }
 
@@ -565,8 +571,22 @@ final class AppModel {
         defer { ProcessInfo.processInfo.endActivity(activity) }
 
         let paths = config.paths
+        let llm = try effectiveConfig().llm
+        let profile = llm.profile
+        if profile.isRemote, approvedProvider != profile {
+            let warning = llm.baseURL.scheme == "http" ? "\nWARNING: HTTP is unencrypted." : ""
+            guard AppPlatformAdapter.confirm(
+                title: "External Data Transfer Confirmation",
+                message: "Send the meeting title, speaker names, transcript text and intermediate notes "
+                    + "to \(llm.baseURL.absoluteString) for summaries with \(profile.modelID)? "
+                    + "Audio stays on this Mac. The provider may retain submitted text. "
+                    + "This applies to this profile until you quit MeetSummary." + warning,
+                confirmButtonTitle: "Allow text transfer"
+            ) else { throw CancellationError() }
+            approvedProvider = profile
+        }
         let options = MeetingProcessingOptions(
-            llmConfig: settings.llmConfig(base: config.llm),
+            llmConfig: llm,
             autoStartLLM: settings.autoStartLLM,
             audioRetention: settings.audioRetention
         )

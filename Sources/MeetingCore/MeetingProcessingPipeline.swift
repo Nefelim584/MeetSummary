@@ -78,6 +78,28 @@ public final class LLMSessionManager: @unchecked Sendable {
         immediateTerminate()
     }
 
+    /// External services may support completions without granting model-list access.
+    public func withSummarySession<T: Sendable>(
+        config: LLMConfig, logsDirectory: URL, autoStart: Bool,
+        onStarting: (@Sendable () -> Void)? = nil,
+        operation: () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard config.isManaged else { return try await operation() }
+        return try await withSession(
+            config: config, logsDirectory: logsDirectory, autoStart: autoStart, onStarting: onStarting
+        ) { session in
+            guard session.health.isUp else {
+                throw LLMSessionError.unavailable(
+                    endpoint: config.modelsURL.absoluteString,
+                    reason: session.health.reason ?? "not reachable",
+                    launchCommand: config.launchCommand
+                )
+            }
+            return try await operation()
+        }
+    }
+
     /// Ensures the local LLM endpoint is reachable (starting a temporary server when
     /// `autoStart` is true), runs `operation`, and guarantees async shutdown of any
     /// temporarily started server on return, error, or cancellation.
@@ -94,7 +116,7 @@ public final class LLMSessionManager: @unchecked Sendable {
         var startedTemporarily = false
 
         do {
-            if !health.isUp, autoStart {
+            if !health.isUp, autoStart, config.isManaged {
                 try Task.checkCancellation()
                 onStarting?()
                 try startServer(config, logsDirectory)
@@ -350,23 +372,14 @@ public struct MeetingProcessingPipeline: Sendable {
 
         // Stage 4: Summarize via LLMSessionManager (0.70 -> 0.95).
         tracker.emit(stage: "Preparing summary…", fraction: 0.70)
-        let summaryResult: SummaryRunResult = try await llmSession.withSession(
+        let summaryResult: SummaryRunResult = try await llmSession.withSummarySession(
             config: options.llmConfig,
             logsDirectory: paths.logs,
             autoStart: options.autoStartLLM,
-            startupTimeout: 120,
             onStarting: {
                 tracker.emit(stage: "Starting local LLM…", fraction: 0.73)
             }
-        ) { session in
-            guard session.health.isUp else {
-                throw LLMSessionError.unavailable(
-                    endpoint: options.llmConfig.modelsURL.absoluteString,
-                    reason: session.health.reason ?? "not reachable",
-                    launchCommand: options.llmConfig.launchCommand
-                )
-            }
-
+        ) {
             tracker.emit(stage: "Summarizing…", fraction: 0.76)
             let directory = workingMeeting.resolvedDirectory()
             let speakers = try? SpeakerStore.load(from: directory)

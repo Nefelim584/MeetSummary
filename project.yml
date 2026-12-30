@@ -45,6 +45,9 @@ targets:
         CFBundleIconName: AppIcon
         LSMinimumSystemVersion: "15.0"
         NSPrincipalClass: NSApplication
+        NSLocalNetworkUsageDescription: "MeetSummary connects to your selected self-hosted summary server."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSMicrophoneUsageDescription: "MeetSummary records your microphone to transcribe meetings locally."
         NSAudioCaptureUsageDescription: "MeetSummary captures system audio so remote participants are transcribed locally."
         NSHumanReadableCopyright: "Copyright © 2026 nefelim584. All rights reserved."
