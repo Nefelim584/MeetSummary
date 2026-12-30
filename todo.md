@@ -1,9 +1,9 @@
 # MeetSummary — Local Meeting Transcription & Summary (macOS)
 
-**Status:** phase 6 implemented (end-to-end SwiftUI app; user gate pending)
+**Status:** v1.1.0 released (Phases 0–8 + hardening audit Phases 1–10 merged to `main`); Phases 9–12 planned for v1.2+
 **Target machine:** Apple M1 Pro, 16 GB unified memory, macOS 26.5.2
 **Primary platform:** macOS 15+ (development on macOS 26)
-**Mode:** fully local; no audio or transcript leaves the machine
+**Mode:** local-first by default; external LLMs and Notion export are strictly explicit opt-in
 
 ---
 
@@ -20,8 +20,9 @@
 4. **No real meeting audio in the repository.** Recordings live under
    `~/Library/Application Support/MeetSummary/Recordings/`. Test fixtures are synthetic or
    user-supplied outside the repo.
-5. **No cloud fallback.** ASR, diarization, and summarization run locally. The LLM is reached only at
-   `127.0.0.1`.
+5. **Local-first by default; no silent cloud fallback.** ASR and diarization always run locally.
+   Local `127.0.0.1` LLM is the default; external/self-hosted LLM providers (Phase 10) and Notion
+   export require explicit user opt-in, clear UI disclosure, and Keychain-only credential storage.
 6. **Never `git add .`.** It can capture recordings, models, and build artifacts. Add explicit paths.
 7. **Sequential model loading on 16 GB.** Do not keep ASR, diarization, and LLM resident at the same
    time. Unload ASR/diarization before starting the LLM.
@@ -580,6 +581,275 @@ transcript.
 - [ ] Live Notion smoke test with the user's token/workspace.
 - [ ] Visual UI pass on a real display (screenshot automation is blocked by TCC).
 
+---
+
+## Phase 9 — Zero-Audio-Retention & Ephemeral Recording Lifecycle
+
+**Goal:** guarantee that raw meeting audio (`mic.wav`, `system.wav`) does not linger on disk by
+default — audio exists only as ephemeral working data during capture and offline ASR/diarization,
+then is purged cleanly across normal, cancelled, failed, and backup paths.
+**Deliverable:** ephemeral-audio-by-default app & CLI with guaranteed cleanup, orphan-audio sweep,
+audio-free backups by default, and cache erasure aligned with meeting deletion.
+
+> **Current audit findings (v1.1.0 baseline):**
+> - `AppSettings.deleteAudioAfterTranscription` (`Sources/MeetingAppCore/AppSettings.swift:62`) and
+>   `MeetingProcessingOptions.deleteAudioAfterTranscription` default to `false` — audio is kept
+>   indefinitely by default.
+> - `RecordingSession.cancel()` (`Sources/MeetingCore/RecordingSession.swift:271-277`) finalizes
+>   and leaves `mic.wav` / `system.wav` on disk instead of deleting them.
+> - Failed or cancelled processing jobs leave raw `.wav` files behind forever.
+> - `MeetingBackupService.createBackup` archives the entire `Recordings/` directory including `.wav`.
+> - `TranscriptionCache/*.json` retains full transcript text indefinitely and is not pruned when a
+>   single meeting is deleted (`meet delete`).
+
+- [x] 1. Define explicit `AudioRetentionPolicy` (`ephemeral` default: delete immediately after
+  transcription + diarization; optional `ttl(hours:)` for retry safety; explicit opt-in `keep` only
+  when the user intentionally wants audio playback) and migrate `AppSettings` / `AppSettingsSnapshot`
+  (`schemaVersion` bump or backward-compatible default).
+- [x] 2. Enforce immediate audio cleanup across all recording and processing paths:
+  - delete `mic.wav` and `system.wav` immediately in `RecordingSession.cancel()`;
+  - in `MeetingProcessingPipeline`, delete raw `.wav` files automatically once transcription +
+    diarization succeed under `ephemeral` mode, and offer immediate discard on user-cancelled
+    processing;
+  - add a startup & manual sweep (`MeetingAudioPurgeService` + `meet purge-audio` + Settings →
+    Privacy **"Purge all audio files now"** button) that deletes any orphaned/unprocessed `.wav`
+    files older than the configured grace window (e.g. 24 h) or immediately on user click, updating
+    `meeting.json` (`audioDeletedAt`) and `MeetingLibrary`.
+- [x] 3. Exclude `.wav` files from `MeetingBackupService.createBackup` by default (add explicit
+  opt-in `includeAudio: Bool = false` / `meet backup --include-audio`), so backups never silently
+  persist raw voice recordings.
+- [x] 4. Tie `TranscriptionCache` lifecycle to meeting deletion and audio retention:
+  - stop writing unbounded `TranscriptionCache` copies when audio is ephemeral (or scope cache
+    entries per meeting ID / delete them on `meet delete` and `AppModel.deleteAllMeetingData`);
+  - add a cache TTL / size cap so stale transcripts cannot outlive deleted meetings.
+- [x] 5. Update `TranscriptView` and `MeetingDetailView` UX when audio is absent (`audioDeletedAt != nil`
+  or no `.wav` files): hide/disable audio-play triggers gracefully and display a clear
+  **"Audio not stored (deleted)"** indicator instead of showing playback errors.
+- [ ] 6. **USER TEST GATE — deferred by user; proceed with automated tests.** User records
+  a short meeting, runs Process, verifies
+  `Recordings/<id>/` contains zero `.wav` files afterward (and zero `.wav` files after Cancel,
+  `meet backup`, and `meet purge-audio`), and confirms the transcript/summary UI works cleanly
+  without audio files.
+- [x] 7. Write and run tests: default ephemeral policy deletes `.wav` after processing, `cancel()`
+  leaves no `.wav`, orphan sweep purges expired `.wav` files and records `audioDeletedAt`, backup
+  excludes `.wav` by default (and includes only with `includeAudio: true`), and `meet delete`
+  clears associated cache entries. Final step.
+
+> **Commit checkpoint (user only):**
+> `git add -u -- Sources Apps/MeetingApp Tests README.md docs/app.md docs/library.md docs/transcription.md`
+> → `git add Sources/MeetingCore/MeetingAudioPurgeService.swift Tests/MeetingCoreTests/MeetingAudioPurgeTests.swift`
+> → `git commit -m "phase 9: zero-audio-retention default and ephemeral recording lifecycle"`
+
+---
+
+## Phase 10 — External & Self-Hosted LLM Providers (BYOK + Custom GPU Servers)
+
+**Goal:** allow users to connect not only the local `127.0.0.1` LLM, but also external cloud APIs
+(via API key) and custom self-hosted GPU servers (via OpenAI-compatible or native protocols) while
+keeping local-only as the safe default.
+**Deliverable:** pluggable `LLMProvider` abstraction supporting local `llama-server`, OpenAI-compatible
+cloud/self-hosted endpoints (OpenAI, OpenRouter, vLLM, Ollama, LiteLLM, LM Studio, TGI, custom GPU
+servers), and native Anthropic Messages API, with Keychain-only secrets and explicit consent UX.
+
+- [x] 1. Design provider configuration model in `MeetingCore` (`LLMProviderKind`,
+  `LLMProviderProfile`, `LLMAuthMode`):
+  - `localManaged`: existing local `llm` / `llama-server` on `127.0.0.1` (default);
+  - `openAICompatible`: arbitrary `baseURL`, `modelID`, optional `Authorization: Bearer <key>` or
+    custom auth header, `contextSize`, optional extra headers (e.g. `HTTP-Referer`/`X-Title` for
+    OpenRouter), works out-of-the-box for OpenAI, OpenRouter, Groq, Mistral, DeepSeek, Ollama
+    (`/v1`), vLLM, LiteLLM, TGI, and private cloud GPU servers;
+  - `anthropic`: native Messages API (`/v1/messages`, `x-api-key`, `anthropic-version`) for Claude;
+  - `ollamaNative` (optional discovery helper via `/api/tags` to list installed models on a local or
+    remote Ollama host).
+- [x] 2. Implement Keychain-backed credential storage (`LLMKeyStore` / generic Keychain helper
+  shared with `NotionTokenStore`) so API keys are **never** stored in `UserDefaults`,
+  `AppSettingsSnapshot`, `meeting.json`, `DiagnosticsReport`, or logs.
+- [x] 3. Refactor `LLMClient` into protocol-driven adapters (`OpenAICompatibleLLMClient`,
+  `AnthropicLLMClient`) behind a common `LLMCompleting` protocol:
+  - enforce HTTPS for all non-loopback endpoints by default, with an explicit per-profile
+    `allowInsecureHTTP` toggle (for private LAN / Tailscale / WireGuard GPU servers) accompanied by
+    a clear warning;
+  - add HTTP 429 (`Retry-After`) and transient 502/503/504 bounded exponential backoff;
+  - surface clear user-facing errors for 401/403 (bad key), 404 (bad model/endpoint), and 413/400
+    (context limit exceeded);
+  - make `LLMSessionManager` skip local `llama-server` start/stop when an external or self-hosted
+    provider profile is active.
+- [x] 4. Add UI and CLI support:
+  - Settings → **LLM Provider** section: profile selector (`Local`, `OpenAI-compatible / Self-hosted
+    GPU`, `Anthropic`), base URL, model picker/fetcher (`Test connection & list models`), secure API
+    key field (saved to Keychain), context window, and HTTPS override warning;
+  - persistent mode badge in the main window & summary banner (`Local` vs `Remote: <host>`) and a
+    first-time **External Data Transfer Confirmation** modal before sending any transcript off-device;
+  - CLI flags on `meet summarize` and `meet llm check`: `--provider`, `--model`, `--api-key-env`
+    (reading secret from env var, never logged), plus `--llm-url` / `--allow-remote-llm`.
+- [x] 5. Update `Doctor`, `OnboardingView`, and `README.md` privacy copy so they dynamically reflect
+  the active provider (never claiming "nothing leaves this Mac" while an external LLM or Notion
+  cloud export is enabled).
+- [ ] 6. **USER TEST GATE — deferred by user; proceed with automated tests.** User tests
+  (a) local `127.0.0.1` default (unchanged), (b) one
+  API-key cloud provider (e.g. OpenAI / Anthropic / OpenRouter), and (c) one self-hosted GPU /
+  OpenAI-compatible server URL, confirming model discovery, summarization, Keychain persistence, and
+  zero secret leakage in `DiagnosticsReport` / `meet.log`.
+- [x] 7. Write and run tests: OpenAI-compatible & Anthropic request/response serialization, auth
+  headers, non-loopback HTTPS enforcement + opt-in insecure HTTP, HTTP 429 `Retry-After` retry,
+  `LLMSessionManager` bypassing local launcher for remote profiles, and diagnostics/log secret
+  redaction tests. Final step.
+
+> **Commit checkpoint (user only):**
+> `git add -u -- Sources Apps/MeetingApp Tests docs/app.md docs/summarization.md README.md project.yml`
+> → `git add Apps/MeetingApp/LLMProviderSettings.swift Sources/MeetingCore/LLMProvider.swift Sources/meet/LLMArguments.swift`
+> → `git commit -m "phase 10: external BYOK and self-hosted LLM provider support"`
+
+---
+
+## Phase 11 — Legal & Privacy Compliance Audit (GDPR, ePrivacy, EU AI Act & EU Recording Laws)
+
+**Goal:** audit MeetSummary end-to-end against GDPR (Regulation (EU) 2016/679), ePrivacy rules,
+EU AI Act transparency obligations (Art. 50), and national EU voice-recording laws (e.g. § 201 StGB
+Germany, Art. 226-1 Code pénal France), document every gap, and implement the technical & UX controls
+needed for lawful European use.
+**Deliverable:** written compliance audit (`docs/gdpr-compliance-audit.md`) with a gap/remediation
+matrix, plus in-app consent, retention, erasure, PII minimization, security, and transparency controls.
+
+> **Preliminary non-compliance findings to verify and remediate in this phase:**
+> 1. **Unlawful / covert voice recording risk (§ 201 StGB DE, Art. 226-1 FR, GDPR Art. 6 & 13/14):**
+>    App silently captures all remote participants via Core Audio tap with no consent reminder,
+>    pre-recording notice prompt, or consent/lawful-basis audit record in `meeting.json`.
+> 2. **Storage limitation & data minimization (GDPR Art. 5(1)(c), 5(1)(e)):**
+>    Raw audio kept by default (fixed in Phase 9); no automatic retention TTL for transcripts,
+>    summaries, notes, or `library.sqlite` rows.
+> 3. **Right to erasure gaps (GDPR Art. 17):**
+>    `TranscriptionCache` persists transcript text after single-meeting deletion; no per-participant
+>    (data subject) search/redaction/erasure tool across meetings; no warning/checklist for external
+>    copies exported to Obsidian Vault or Notion.
+> 4. **Right of access & portability (GDPR Art. 15, Art. 20):**
+>    No structured per-meeting or per-participant Data Subject Export bundle (JSON + Markdown).
+> 5. **Biometric voice data boundary (GDPR Art. 9):**
+>    Diarization embeddings are currently RAM-only (compliant), but this invariant is undocumented
+>    and unenforced by tests or policy.
+> 6. **Cross-border transfers & sub-processors (GDPR Art. 28, Art. 44–49):**
+>    Notion cloud export and external LLM providers (Phase 10) transfer personal data outside the
+>    device/EU without a pre-transfer PII pseudonymization/redaction filter or clear sub-processor
+>    disclosure (EU vs US endpoint warning, DPA reminder).
+> 7. **Security of processing (GDPR Art. 32):**
+>    Local SQLite DB, JSON transcripts, summaries, and `.tar.gz` backups are written with default
+>    umask (not restricted to `0600`/`0700`); `Doctor` does not check macOS FileVault disk
+>    encryption status; backups are unencrypted archives.
+> 8. **Transparency & AI disclosure (GDPR Art. 13/30, EU AI Act Art. 50):**
+>    No in-app Privacy & Data-Flow notice; exported summaries lack an optional AI-generated content
+>    disclosure label; `OnboardingView` says "Nothing is uploaded" unconditionally even when Notion
+>    or remote LLMs are enabled.
+
+- [ ] 1. Perform full codebase & data-flow legal audit and publish `docs/gdpr-compliance-audit.md`:
+  - complete data inventory (what personal data is collected, where stored on disk, when transmitted,
+    retention period, legal basis options, controller vs processor roles for self-hosted/local app);
+  - article-by-article GDPR + EU AI Act + EU recording-law compliance matrix with severity ratings
+    (Blocker / High / Medium / Low) and exact file:line citations.
+- [ ] 2. Implement participant-consent & lawful-basis UX (Art. 6, Art. 13/14, § 201 StGB):
+  - optional-to-dismiss-per-session (enabled by default in EU compliance mode) pre-recording consent
+    checklist ("All participants have been informed and consented to local transcription");
+  - quick "Copy meeting notice" button (EN/RU/DE templates for pasting into Zoom/Meet/Teams chat);
+  - record `consentAcknowledgedAt` and optional `lawfulBasis` in `meeting.json`.
+- [ ] 3. Implement Data Subject Rights & Retention controls (Art. 5(1)(e), Art. 15, Art. 17, Art. 20):
+  - configurable auto-retention policy in Settings → Privacy (e.g. `Off`, `30 days`, `90 days`,
+    `365 days`) that automatically prunes expired meetings (files + `library.sqlite` + cache) on
+    launch, with a preview count before enabling;
+  - `meet subject-export <speaker-name>` and `meet subject-redact <speaker-name>` (and Settings UI)
+    to export or anonymize/erase a specific participant's name and utterances across meetings;
+  - show explicit reminder when deleting a meeting that was exported to Obsidian or Notion so the
+    user knows external copies exist.
+- [ ] 4. Implement PII pseudonymization & redaction pipeline for external LLMs (Art. 5(1)(c),
+  Art. 25 Privacy by Design, Art. 44–49):
+  - optional (enabled by default when sending transcripts to any non-loopback LLM) local
+    pre-processor replacing real speaker names with neutral aliases (`Speaker A`, `Speaker B`) and
+    redacting detected emails, phone numbers, IBANs/card numbers before the HTTP request, then
+    restoring speaker display names locally in the returned summary.
+- [ ] 5. Harden security of data at rest & logs (Art. 32):
+  - enforce strict POSIX permissions (`0700` on `AppSupport`/`Recordings`/`Logs`, `0600` on
+    `library.sqlite`, `meeting.json`, `transcript.json`, `summary.json`, `speakers.json`, and
+    backup archives);
+  - add a FileVault encryption check (`fdesetup status`) to `Doctor` (warn if FileVault is off);
+  - audit every `Log.*` call and `DiagnosticsReport` to guarantee zero leakage of meeting titles,
+    speaker names, transcript text, or API keys.
+- [ ] 6. Add transparency & EU AI Act Art. 50 disclosures:
+  - add an in-app **Privacy & Data Flow** sheet (accessible from Settings & About) dynamically
+    listing active local vs external sub-processors;
+  - add optional (on by default) AI-generated summary footer/frontmatter tag (`ai_generated: true`)
+    in Markdown and Notion exports;
+  - fix unconditional "Nothing is uploaded" copy in `OnboardingView` / `README.md`.
+- [ ] 7. **STOP — USER TEST GATE.** User reviews `docs/gdpr-compliance-audit.md`, tests the consent
+  prompt & chat-notice copy, tests PII pseudonymization against a remote LLM `--dry-run`/payload
+  preview, tests `subject-redact` / retention purge, and confirms `Doctor` FileVault check and file
+  permissions (`0600`/`0700`).
+- [ ] 8. Write and run tests: POSIX `0600`/`0700` permission verification, retention TTL pruning,
+  `subject-export` & `subject-redact` completeness (including `TranscriptionCache`), PII
+  pseudonymizer round-trip & regex redaction (emails/phones/IBANs), biometric non-persistence
+  assertion (`speakers.json` contains no embeddings), and log/diagnostics redaction tests. Final step.
+
+> **Commit checkpoint (user only):**
+> `git add Sources Apps Tests docs todo.md`
+> → `git commit -m "phase 11: GDPR/EU compliance audit, consent UX, PII redaction, and data-at-rest hardening"`
+
+---
+
+## Phase 12 — Technical Audit: Performance, Latency & Resource Optimization
+
+**Goal:** measure every stage of the pipeline on reproducible benchmarks, eliminate CPU/RAM/I/O
+hotspots, and cut end-to-end processing wall time and perceived summarization latency without
+compromising the 16 GB unified memory ceiling.
+**Deliverable:** reproducible benchmark harness (`Eval/` + opt-in perf suite), before/after metrics
+table, vectorized AEC, lower-memory streaming audio pipeline, SSE LLM streaming, and faster
+UI/SQLite/capture paths.
+
+- [ ] 1. Build a reproducible benchmark & profiling harness (opt-in via `MEETSUM_RUN_BENCHMARKS=1`):
+  - measure baseline wall time, RTF, TTFT (time to first token), peak RSS memory, and allocations on
+    synthetic 5 min, 15 min, and 60 min stereo+mono meetings across:
+    1. `AcousticEchoCanceller` (delay estimation + PBFDAF + residual suppressor);
+    2. Audio resample + VAD + ASR chunking (`TranscriptionService`);
+    3. Offline diarization (`DiarizationService`) & `SpeakerAssigner` / `EchoDetector`;
+    4. Summarization (`SummaryService` single-pass & map-reduce, local & remote);
+    5. `MeetingLibrary` (`syncFromDisk` & `meetings()` on 200+ meetings) and app cold launch.
+  - record baseline numbers in `docs/performance-audit.md` before changing any hot path.
+- [ ] 2. Optimize `Sources/MeetingCore/AcousticEchoCanceller.swift`:
+  - vectorize the PBFDAF inner frequency-domain loops (complex multiply-accumulate across partitions,
+    power-spectrum EMA, NLMS step update, and Wiener/residual gain application) using `Accelerate`
+    / `vDSP` (`DSPSplitComplex`, `vDSP_zvma`, `vDSP_zvmul`, `vDSP_vsmul`, `vDSP_vadd`);
+  - eliminate per-block heap allocations inside `processBlock` by pre-allocating aligned scratch
+    buffers;
+  - target ≥ 3× speedup on 60 min recordings with identical ERLE / double-talk quality assertions.
+- [ ] 3. Optimize audio I/O & peak RAM in `TranscriptionService` and `DiarizationService`:
+  - avoid double-reading or unnecessary SHA-256 hashing of large `.wav` files when
+    `AudioRetentionPolicy` is `ephemeral` (skip cache hashing/serialization overhead);
+  - reduce peak RAM during 60 min+ meetings by streaming/chunked WAV reading or compacting
+    intermediate buffers (`cachedSystemSamples` / `retainedAudio`) immediately after each track
+    finishes;
+  - audit `MicrophoneCapture`, `SystemAudioCapture`, and `LiveCaptionService` audio callbacks for
+    avoidable per-buffer `[Float]` allocations and copies.
+- [ ] 4. Optimize LLM summarization latency & perceived speed (`LLMClient`, `SummaryService`):
+  - add SSE streaming (`stream: true`) to `OpenAICompatibleLLMClient` and `AnthropicLLMClient` so
+    the app shows live token progress and can abort early on repetition/loops;
+  - support configurable map-phase concurrency (`mapConcurrency`: `1` for local 16 GB LLM, `2–4` for
+    external cloud/GPU providers) to cut multi-chunk map-reduce wall time;
+  - preserve stable system-prompt prefix structure for KV-cache / provider prompt-caching reuse.
+- [ ] 5. Optimize `MeetingLibrary`, startup, and SwiftUI rendering:
+  - audit SQLite pragmas (`WAL`, `synchronous = NORMAL`, `temp_store = MEMORY`, prepared statements)
+    and verify `syncFromDisk` scales sub-50 ms for 200+ meetings;
+  - defer non-critical startup work so the main window renders its first frame immediately;
+  - profile `TranscriptView` scrolling & live search on 2,000+ segments (cache lowercased search
+    index in `MeetingDetailModel` instead of calling `.lowercased()` on every segment per keystroke).
+- [ ] 6. **STOP — USER TEST GATE.** User runs the benchmark harness and one real 15–60 min meeting,
+  comparing before/after wall time, peak RAM in Activity Monitor, UI smoothness during streaming
+  summarization, and audio quality (no AEC regression).
+- [ ] 7. Publish final before/after results in `docs/performance-audit.md` and add regression tests
+  (AEC vDSP numerical parity vs reference, `MeetingDetailModel` indexed search parity, SSE streaming
+  parser & cancellation, and opt-in performance budget assertions). Final step.
+
+> **Commit checkpoint (user only):**
+> `git add Sources Apps Tests Eval docs todo.md`
+> → `git commit -m "phase 12: performance audit, vDSP AEC, streaming LLM, and memory/UI optimizations"`
+
+---
+
 ## 5. Backlog (explicitly out of scope for v1)
 
 - Apple Notes/Shortcuts export.
@@ -607,6 +877,10 @@ transcript.
 | Notarization/signing issues | App won't launch on clean Mac | Test early on a clean account; keep Developer ID flow | 8 |
 | Real recordings leak into git | Privacy breach | `.gitignore`, explicit `git add`, no recording files in tests | all |
 | Scope creep (Notion, cross-platform) | v1 never ships | Backlog is frozen until Phase 8 is done | all |
+| Raw audio lingering on disk by default | Unintended storage of sensitive voice data | Phase 9 ephemeral-audio default, cancel cleanup, orphan purge, audio-free backups | 9 |
+| API key or transcript leakage to remote LLMs | Credential compromise / unintended cloud upload | Keychain-only secrets, HTTPS default, explicit consent modal, local PII redaction | 10–11 |
+| Covert recording / GDPR & EU AI Act gaps | Legal liability (§ 201 StGB, GDPR Art. 5/6/17/32) | Phase 11 consent UX, retention TTL, subject erasure, `0600`/`0700` perms, FileVault check | 11 |
+| Slow AEC / high RAM on 60+ min meetings | Long offline waits or memory pressure on 16 GB | Phase 12 vDSP vectorization, streaming WAV/LLM, indexed search, benchmark gates | 12 |
 
 ---
 
