@@ -33,7 +33,7 @@ struct OnboardingView: View {
                     ready: model.microphone == .authorized,
                     detail: microphoneText,
                     action: "Open Settings"
-                ) { openPrivacy("Privacy_Microphone") }
+                ) { AppPlatformAdapter.openPrivacy("Privacy_Microphone") }
                 checkRow(
                     "System audio",
                     ready: model.systemAudio == .authorized,
@@ -43,7 +43,7 @@ struct OnboardingView: View {
                     if model.systemAudio == .notDetermined {
                         Task { await model.requestSystemAudio() }
                     } else {
-                        openPrivacy("Privacy_ScreenCapture")
+                        AppPlatformAdapter.openPrivacy("Privacy_ScreenCapture")
                     }
                 }
                 checkRow(
@@ -139,12 +139,6 @@ struct OnboardingView: View {
         }
     }
 
-    private func openPrivacy(_ pane: String) {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else {
-            return
-        }
-        NSWorkspace.shared.open(url)
-    }
 }
 
 @MainActor

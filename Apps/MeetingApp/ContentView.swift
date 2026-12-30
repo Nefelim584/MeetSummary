@@ -198,7 +198,7 @@ private struct MeetingSidebar: View {
                 Text(app.queue.stage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("Elapsed \(timeString(app.queue.elapsed)) · one heavy job at a time")
+                Text("Elapsed \(Format.elapsed(app.queue.elapsed)) · one heavy job at a time")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             } else if let error = app.queue.errorMessage {
@@ -223,10 +223,6 @@ private struct MeetingSidebar: View {
             }
         }
         .padding(10)
-    }
-
-    private func timeString(_ seconds: TimeInterval) -> String {
-        String(format: "%02d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 }
 
@@ -270,13 +266,6 @@ private struct MeetingRow: View {
     }
 
     private var statusColor: Color {
-        switch meeting.processingStatus {
-        case "exported": return AppTheme.mint
-        case "summarized": return AppTheme.cyan
-        case "diarized": return AppTheme.indigo
-        case "transcribed": return AppTheme.violet
-        case "failed": return AppTheme.coral
-        default: return .secondary
-        }
+        AppTheme.statusColor(for: meeting.processingStatus)
     }
 }

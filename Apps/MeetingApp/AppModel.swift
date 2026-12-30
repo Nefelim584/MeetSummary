@@ -24,7 +24,6 @@ final class AppModel {
         }
     }
     var errorMessage: String?
-    var exportURL: URL?
     var isExporting = false
     var isOnboardingPresented: Bool
     private(set) var dataVersion = 0
@@ -72,9 +71,6 @@ final class AppModel {
         guard let selectedMeetingID else { return nil }
         return meetings.first { $0.id == selectedMeetingID }
     }
-
-    var isProcessing: Bool { queue.isRunning }
-    var canProcess: Bool { selectedMeetingID != nil && !queue.isRunning }
 
     func effectiveConfig() -> AppConfig {
         let customPaths = Paths(
@@ -175,7 +171,6 @@ final class AppModel {
                         )
                     )
                 }.value
-                exportURL = result.exportURL
                 AppPlatformAdapter.revealInFinder(result.exportURL)
                 reloadMeetings(syncFromDisk: false)
             } catch {
@@ -351,8 +346,7 @@ final class AppModel {
     }
 
     private func openNotionApp() {
-        guard let url = URL(string: "notion://") else { return }
-        if !AppPlatformAdapter.openURL(url) {
+        if !AppPlatformAdapter.openNotion() {
             errorMessage = "Markdown copied to the clipboard, but Notion could not be opened."
         }
     }
@@ -444,7 +438,6 @@ final class AppModel {
                 try await DiagnosticsReport.archiveDirectory(staging, to: destination)
             }.value
 
-            exportURL = destination
             AppPlatformAdapter.revealInFinder(destination)
             Log.info(.app, "exported diagnostics")
         } catch {
@@ -488,7 +481,6 @@ final class AppModel {
                 try await DiagnosticsReport.archiveDirectory(logsFolder, to: destination)
             }.value
 
-            exportURL = destination
             AppPlatformAdapter.revealInFinder(destination)
             Log.info(.app, "exported logs")
         } catch {

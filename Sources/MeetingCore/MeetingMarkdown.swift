@@ -53,7 +53,7 @@ public enum MeetingMarkdown {
         lines.append("---")
         lines.append("title: \"\(yamlEscaped(title))\"")
         lines.append("date: \(dateFormatter.string(from: meeting.createdAt))")
-        lines.append("duration: \"\(durationString(meeting.durationSeconds))\"")
+        lines.append("duration: \"\(Format.duration(meeting.durationSeconds))\"")
         lines.append("meeting_id: \"\(meeting.id.uuidString)\"")
         lines.append("source: MeetSummary")
         if participantNames.isEmpty {
@@ -143,7 +143,7 @@ public enum MeetingMarkdown {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { continue }
                     lines.append(
-                        "**[\(timestamp(entry.segment.startTime))] \(speaker):** \(text)"
+                        "**[\(Format.timestamp(entry.segment.startTime))] \(speaker):** \(text)"
                     )
                     lines.append("")
                 }
@@ -234,19 +234,6 @@ public enum MeetingMarkdown {
             return name
         }
         return SpeakerStore.defaultDisplayName(for: id)
-    }
-
-    public static func timestamp(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
-    }
-
-    public static func durationString(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        if total >= 3600 {
-            return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
-        }
-        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 
     private static func displayTitle(_ raw: String) -> String {

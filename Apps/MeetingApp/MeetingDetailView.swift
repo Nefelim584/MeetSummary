@@ -42,7 +42,10 @@ struct MeetingDetailView: View {
             case .overview:
                 overview
             case .transcript:
-                TranscriptView(detail: detail, app: app)
+                TranscriptView(
+                    detail: detail,
+                    onSpeakersChanged: { app.refreshAfterMutation() }
+                )
             case .summary:
                 SummaryView(detail: detail, app: app)
             }
@@ -79,7 +82,7 @@ struct MeetingDetailView: View {
                 }
                 Text(
                     meeting.createdAt.formatted(date: .complete, time: .shortened)
-                        + " · " + MeetingMarkdown.durationString(meeting.durationSeconds)
+                        + " · " + Format.duration(meeting.durationSeconds)
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -129,14 +132,7 @@ struct MeetingDetailView: View {
     }
 
     private var statusColor: Color {
-        switch meeting.processingStatus {
-        case "exported": return AppTheme.mint
-        case "summarized": return AppTheme.cyan
-        case "diarized": return AppTheme.indigo
-        case "transcribed": return AppTheme.violet
-        case "failed": return AppTheme.coral
-        default: return .secondary
-        }
+        AppTheme.statusColor(for: meeting.processingStatus)
     }
 
     private var processingBanner: some View {
@@ -232,7 +228,7 @@ struct MeetingDetailView: View {
 
 struct TranscriptView: View {
     @Bindable var detail: MeetingDetailModel
-    @Bindable var app: AppModel
+    let onSpeakersChanged: () -> Void
     @State private var playback = AudioPlaybackModel()
 
     var body: some View {
@@ -256,7 +252,7 @@ struct TranscriptView: View {
                             SpeakerRenameRow(
                                 speaker: speaker,
                                 detail: detail,
-                                onRenamed: { app.refreshAfterMutation() }
+                                onRenamed: onSpeakersChanged
                             )
                         }
                     }
@@ -332,11 +328,11 @@ private struct TranscriptRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Button(action: onPlay) {
-                Text(MeetingMarkdown.timestamp(segment.startTime))
+                Text(Format.timestamp(segment.startTime))
                     .font(.caption.monospacedDigit())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Play from \(MeetingMarkdown.timestamp(segment.startTime))")
+            .accessibilityLabel("Play from \(Format.timestamp(segment.startTime))")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {

@@ -69,22 +69,6 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                 }
 
-                Section("Transcription") {
-                    Picker("ASR engine", selection: $settings.asrEngine) {
-                        Text("Parakeet TDT 0.6B v3").tag("parakeet-tdt-0.6b-v3")
-                    }
-                    Picker("Language hint", selection: $settings.languageHint) {
-                        Text("Auto").tag("auto")
-                        Text("English").tag("en")
-                        Text("Russian").tag("ru")
-                    }
-                    Text(
-                        "Parakeet currently auto-detects language; the hint is stored for the ASR fallback."
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-
                 Section("Live captions") {
                     Toggle(
                         "Show live captions while recording", isOn: $settings.liveCaptionsEnabled)
@@ -230,8 +214,7 @@ struct SettingsView: View {
     }
 
     private func openNotion() {
-        guard let url = URL(string: "notion://") else { return }
-        if !NSWorkspace.shared.open(url) {
+        if !AppPlatformAdapter.openNotion() {
             notionTokenStatus = "Notion is not installed or cannot be opened."
         }
     }

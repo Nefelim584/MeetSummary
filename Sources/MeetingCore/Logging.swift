@@ -8,7 +8,7 @@ public enum LogLevel: String, Sendable {
     case error
 }
 
-public enum LogCategory: String, Sendable {
+public enum LogCategory: String, Sendable, CaseIterable {
     case app
     case cli
     case capture
@@ -23,6 +23,12 @@ public enum LogCategory: String, Sendable {
 /// must not reach os_log or the rotating file log.
 public enum Log {
     public static let subsystem = "com.nefelim584.MeetSummary"
+
+    private static let loggers: [LogCategory: Logger] = Dictionary(
+        uniqueKeysWithValues: LogCategory.allCases.map { category in
+            (category, Logger(subsystem: subsystem, category: category.rawValue))
+        }
+    )
 
     public static func debug(_ category: LogCategory, _ message: String) {
         write(level: .debug, category: category, message: message)
@@ -43,7 +49,7 @@ public enum Log {
     private static func write(level: LogLevel, category: LogCategory, message: String) {
         RotatingFileLog.shared.append(level: level, category: category, message: message)
 
-        let logger = Logger(subsystem: subsystem, category: category.rawValue)
+        let logger = loggers[category] ?? Logger(subsystem: subsystem, category: category.rawValue)
         switch level {
         case .debug:
             logger.debug("\(message, privacy: .public)")
@@ -68,20 +74,44 @@ public final class RotatingFileLog: @unchecked Sendable {
     public static let shared = RotatingFileLog()
 
     private let lock = NSLock()
+    private let baseName = "meet.log"
+    private let dateFormatter: ISO8601DateFormatter
     private var directory: URL?
     private var maxBytes = 5 * 1024 * 1024
     private var maxFiles = 5
-    private let baseName = "meet.log"
+    private var activeHandle: FileHandle?
+    private var currentSize = 0
 
-    private init() {}
+    public init(directory: URL? = nil, maxBytes: Int = 5 * 1024 * 1024, maxFiles: Int = 5) {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.dateFormatter = formatter
+        if let directory {
+            configure(directory: directory, maxBytes: maxBytes, maxFiles: maxFiles)
+        } else {
+            self.maxBytes = max(1024, maxBytes)
+            self.maxFiles = max(2, maxFiles)
+        }
+    }
+
+    deinit {
+        closeHandleLocked()
+    }
 
     public func configure(directory: URL, maxBytes: Int = 5 * 1024 * 1024, maxFiles: Int = 5) {
         lock.lock()
         defer { lock.unlock() }
+        closeHandleLocked()
         self.directory = directory
         self.maxBytes = max(1024, maxBytes)
         self.maxFiles = max(2, maxFiles)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    public func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        closeHandleLocked()
     }
 
     public func append(
@@ -97,32 +127,58 @@ public final class RotatingFileLog: @unchecked Sendable {
         let sanitized = message
             .replacingOccurrences(of: "\r", with: "\\r")
             .replacingOccurrences(of: "\n", with: "\\n")
-        let line = "\(Self.timestamp(date)) \(level.rawValue.uppercased()) [\(category.rawValue)] \(sanitized)\n"
+        let timestamp = dateFormatter.string(from: date)
+        let line = "\(timestamp) \(level.rawValue.uppercased()) [\(category.rawValue)] \(sanitized)\n"
         guard let data = line.data(using: .utf8) else { return }
 
         let fileURL = directory.appendingPathComponent(baseName)
-        rotateIfNeeded(at: fileURL, appending: data.count)
+        guard let handle = ensureOpenHandleLocked(at: fileURL) else { return }
 
+        if currentSize > 0, currentSize + data.count > maxBytes {
+            rotateLocked(at: fileURL)
+            guard let rotatedHandle = ensureOpenHandleLocked(at: fileURL) else { return }
+            writeLocked(data, to: rotatedHandle)
+            return
+        }
+
+        writeLocked(data, to: handle)
+    }
+
+    private func ensureOpenHandleLocked(at fileURL: URL) -> FileHandle? {
+        if let activeHandle {
+            return activeHandle
+        }
         let fileManager = FileManager.default
         if !fileManager.fileExists(atPath: fileURL.path) {
             fileManager.createFile(atPath: fileURL.path, contents: nil)
         }
-        guard let handle = FileHandle(forWritingAtPath: fileURL.path) else { return }
-        defer { try? handle.close() }
+        guard let handle = FileHandle(forWritingAtPath: fileURL.path) else {
+            return nil
+        }
         do {
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+            let offset = try handle.seekToEnd()
+            currentSize = Int(clamping: offset)
+            activeHandle = handle
+            return handle
         } catch {
-            // Logging must never take down the app.
+            try? handle.close()
+            return nil
         }
     }
 
-    private func rotateIfNeeded(at fileURL: URL, appending bytes: Int) {
-        let fileManager = FileManager.default
-        let attributes = try? fileManager.attributesOfItem(atPath: fileURL.path)
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-        guard size > 0, size + bytes > maxBytes else { return }
+    private func writeLocked(_ data: Data, to handle: FileHandle) {
+        do {
+            try handle.write(contentsOf: data)
+            currentSize += data.count
+        } catch {
+            // Logging must never take down the app; drop the broken handle so the next line reopens.
+            closeHandleLocked()
+        }
+    }
 
+    private func rotateLocked(at fileURL: URL) {
+        closeHandleLocked()
+        let fileManager = FileManager.default
         try? fileManager.removeItem(at: fileURL.appendingPathExtension("\(maxFiles)"))
         for index in stride(from: maxFiles - 1, through: 1, by: -1) {
             let source = fileURL.appendingPathExtension("\(index)")
@@ -132,9 +188,9 @@ public final class RotatingFileLog: @unchecked Sendable {
         try? fileManager.moveItem(at: fileURL, to: fileURL.appendingPathExtension("1"))
     }
 
-    private static func timestamp(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+    private func closeHandleLocked() {
+        try? activeHandle?.close()
+        activeHandle = nil
+        currentSize = 0
     }
 }

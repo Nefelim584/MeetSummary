@@ -1,13 +1,5 @@
 import Foundation
 
-public protocol AudioSampleSink: AnyObject {
-    var sampleRate: Double { get }
-    var channelCount: Int { get }
-    var frameCount: Int64 { get }
-    func write(_ samples: UnsafePointer<Int16>, frameCount: Int) throws
-    func finish() throws
-}
-
 public enum WAVWriterError: Error, LocalizedError, Sendable {
     case invalidFormat(String)
     case openFailed(String)
@@ -33,7 +25,7 @@ public enum WAVWriterError: Error, LocalizedError, Sendable {
 
 /// Incremental 16-bit PCM WAV writer. Header sizes are refreshed periodically
 /// during long writes and finalized on `finish()`.
-public final class WAVFileWriter: AudioSampleSink, @unchecked Sendable {
+public final class WAVFileWriter: @unchecked Sendable {
     public static let maxDataBytes: UInt64 = UInt64(UInt32.max) - 36
 
     public let sampleRate: Double

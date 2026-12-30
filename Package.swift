@@ -36,8 +36,6 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Accelerate"),
                 .linkedFramework("CoreAudio"),
-                .linkedFramework("CoreGraphics"),
-                .linkedFramework("CoreML"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("NaturalLanguage"),
             ]

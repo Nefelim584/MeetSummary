@@ -42,4 +42,19 @@ enum AppPlatformAdapter {
     static func openURL(_ url: URL) -> Bool {
         NSWorkspace.shared.open(url)
     }
+
+    static func openPrivacy(_ pane: String) {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?\(pane)"
+        ) else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    @discardableResult
+    static func openNotion() -> Bool {
+        guard let url = URL(string: "notion://") else { return false }
+        return NSWorkspace.shared.open(url)
+    }
 }

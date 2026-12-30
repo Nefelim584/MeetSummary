@@ -181,24 +181,18 @@ struct NotionBlock: Encodable, Equatable {
     let object = "block"
     let type: String
     var paragraph: NotionTextBlock?
-    var heading1: NotionTextBlock?
     var heading2: NotionTextBlock?
-    var heading3: NotionTextBlock?
     var bulletedListItem: NotionTextBlock?
     var toDo: NotionToDoBlock?
-    var quote: NotionTextBlock?
     var divider: NotionEmptyBlock?
 
     enum CodingKeys: String, CodingKey {
         case object
         case type
         case paragraph
-        case heading1 = "heading_1"
         case heading2 = "heading_2"
-        case heading3 = "heading_3"
         case bulletedListItem = "bulleted_list_item"
         case toDo = "to_do"
-        case quote
         case divider
     }
 
@@ -230,13 +224,6 @@ struct NotionBlock: Encodable, Equatable {
                 richText: [NotionRichText(text)],
                 checked: checked
             )
-        )
-    }
-
-    static func quote(_ text: String) -> NotionBlock {
-        NotionBlock(
-            type: "quote",
-            quote: NotionTextBlock(richText: [NotionRichText(text)])
         )
     }
 
@@ -355,7 +342,7 @@ enum NotionBlockBuilder {
                     ?? (entry.track == .mic ? "me" : "them")
                 let speaker = speakers?.speaker(speakerID)?.displayName
                     ?? SpeakerStore.defaultDisplayName(for: speakerID)
-                let stamp = timeString(entry.segment.startTime)
+                let stamp = Format.timestamp(entry.segment.startTime)
                 let text = "[\(stamp)] \(speaker): \(entry.segment.text)"
                 blocks.append(contentsOf: split(text).map { .paragraph($0) })
             }
@@ -397,13 +384,4 @@ enum NotionBlockBuilder {
         return chunks.isEmpty ? [""] : chunks
     }
 
-    private static func timeString(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        return String(
-            format: "%02d:%02d:%02d",
-            total / 3_600,
-            (total % 3_600) / 60,
-            total % 60
-        )
-    }
 }

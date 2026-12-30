@@ -76,21 +76,16 @@ struct DoctorView: View {
                 Spacer()
             }
             Button("Microphone Settings") {
-                open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                AppPlatformAdapter.openPrivacy("Privacy_Microphone")
             }
             Button("System Audio Settings") {
-                open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                AppPlatformAdapter.openPrivacy("Privacy_ScreenCapture")
             }
             Button("Open Logs") {
                 AppModel.shared.openLogs()
             }
         }
         .padding()
-    }
-
-    private func open(_ urlString: String) {
-        guard let url = URL(string: urlString) else { return }
-        NSWorkspace.shared.open(url)
     }
 }
 

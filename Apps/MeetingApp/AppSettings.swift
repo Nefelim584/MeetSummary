@@ -39,12 +39,6 @@ final class AppSettings {
             defaults.set(notionCloudExportEnabled, forKey: Keys.notionCloudExportEnabled)
         }
     }
-    var asrEngine: String {
-        didSet { defaults.set(asrEngine, forKey: Keys.asrEngine) }
-    }
-    var languageHint: String {
-        didSet { defaults.set(languageHint, forKey: Keys.languageHint) }
-    }
     var liveCaptionsEnabled: Bool {
         didSet { defaults.set(liveCaptionsEnabled, forKey: Keys.liveCaptionsEnabled) }
     }
@@ -68,8 +62,6 @@ final class AppSettings {
         notionCloudExportEnabled = defaults.object(
             forKey: Keys.notionCloudExportEnabled
         ) as? Bool ?? false
-        asrEngine = defaults.string(forKey: Keys.asrEngine) ?? "parakeet-tdt-0.6b-v3"
-        languageHint = defaults.string(forKey: Keys.languageHint) ?? "auto"
         liveCaptionsEnabled = defaults.object(forKey: Keys.liveCaptionsEnabled) as? Bool ?? false
         hasCompletedOnboarding = defaults.bool(forKey: Keys.onboarding)
     }
@@ -89,8 +81,8 @@ final class AppSettings {
             autoStartLLM: autoStartLLM,
             deleteAudioAfterExport: deleteAudioAfterExport,
             deleteAudioAfterTranscription: deleteAudioAfterTranscription,
-            asrEngine: asrEngine,
-            languageHint: languageHint,
+            asrEngine: AppSettingsSnapshot.defaultASREngine,
+            languageHint: AppSettingsSnapshot.defaultLanguageHint,
             liveCaptionsEnabled: liveCaptionsEnabled,
             notionParentPageID: notionParentPageID,
             notionCloudExportEnabled: notionCloudExportEnabled
@@ -105,8 +97,6 @@ final class AppSettings {
         autoStartLLM = value.autoStartLLM
         deleteAudioAfterExport = value.deleteAudioAfterExport
         deleteAudioAfterTranscription = value.deleteAudioAfterTranscription
-        asrEngine = value.asrEngine
-        languageHint = value.languageHint
         liveCaptionsEnabled = value.liveCaptionsEnabled
         notionParentPageID = value.notionParentPageID
         notionCloudExportEnabled = value.notionCloudExportEnabled
@@ -134,8 +124,6 @@ final class AppSettings {
         static let deleteAudioAfterTranscription = "settings.deleteAudioAfterTranscription"
         static let notionParentPageID = "settings.notionParentPageID"
         static let notionCloudExportEnabled = "settings.notionCloudExportEnabled"
-        static let asrEngine = "settings.asrEngine"
-        static let languageHint = "settings.languageHint"
         static let liveCaptionsEnabled = "settings.liveCaptionsEnabled"
         static let onboarding = "settings.hasCompletedOnboarding"
     }

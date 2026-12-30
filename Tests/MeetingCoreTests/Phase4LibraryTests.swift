@@ -28,15 +28,6 @@ struct Phase4LibraryTests {
         let found = try fixture.library.find(prefix: "33333333")
         #expect(found.id == fixture.meeting.id)
 
-        try fixture.library.updateStatus(
-            meetingID: fixture.meeting.id,
-            status: .failed,
-            processingStatus: "failed"
-        )
-        let failed = try #require(try fixture.library.meeting(id: fixture.meeting.id))
-        #expect(failed.status == .failed)
-        #expect(failed.processingStatus == "failed")
-
         let reopened = try MeetingLibrary(paths: fixture.paths)
         #expect(try reopened.meetings().count == 1)
     }

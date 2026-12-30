@@ -483,28 +483,6 @@ public final class MeetingLibrary: @unchecked Sendable {
 
     // MARK: - Mutations
 
-    public func updateStatus(
-        meetingID: UUID,
-        status: MeetingStatus,
-        processingStatus: String? = nil
-    ) throws {
-        do {
-            try dbQueue.write { db in
-                try db.execute(
-                    sql: "UPDATE meetings SET status = ?, processing_status = ?, updated_at = ? WHERE id = ?",
-                    arguments: [
-                        status.rawValue,
-                        processingStatus ?? status.rawValue,
-                        Date().timeIntervalSince1970,
-                        meetingID.uuidString,
-                    ]
-                )
-            }
-        } catch {
-            throw MeetingLibraryError.queryFailed(error.localizedDescription)
-        }
-    }
-
     public func recordExport(
         meetingID: UUID,
         path: URL,

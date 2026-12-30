@@ -217,7 +217,7 @@ public struct SummaryTurn: Sendable, Equatable {
     }
 
     public var line: String {
-        "[\(SummaryTranscript.timestamp(startTime))] \(speaker): \(text)"
+        "[\(Format.timestamp(startTime))] \(speaker): \(text)"
     }
 }
 
@@ -251,11 +251,6 @@ public struct SummaryPlan: Sendable, Equatable {
 
 public enum SummaryTranscript {
     public static let maxTurnCharacters = 1_800
-
-    public static func timestamp(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
-    }
 
     /// Estimates BPE token count from UTF-8 byte length (~4 chars/token for ASCII,
     /// ~2 chars/token for Cyrillic and other 2-byte scripts, ~1.33 chars/token for CJK).

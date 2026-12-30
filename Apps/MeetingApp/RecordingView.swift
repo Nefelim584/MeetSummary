@@ -33,10 +33,10 @@ struct RecordingView: View {
 
             HStack(spacing: 12) {
                 Button("Microphone Settings") {
-                    openPrivacy("Privacy_Microphone")
+                    AppPlatformAdapter.openPrivacy("Privacy_Microphone")
                 }
                 Button("System Audio Settings") {
-                    openPrivacy("Privacy_ScreenCapture")
+                    AppPlatformAdapter.openPrivacy("Privacy_ScreenCapture")
                 }
                 Button("Refresh permissions") {
                     model.refreshPermissions()
@@ -108,7 +108,7 @@ struct RecordingView: View {
             .keyboardShortcut("r", modifiers: [.command])
             .disabled(model.isRecording ? model.isBusy : !model.canStart)
 
-            Text(timeString(model.elapsed))
+            Text(Format.elapsed(model.elapsed))
                 .font(.system(.title2, design: .monospaced))
                 .monospacedDigit()
                 .padding(.horizontal, 12)
@@ -169,7 +169,7 @@ struct RecordingView: View {
                     }
                 }
                 Text(meeting.title)
-                Text(timeString(meeting.durationSeconds))
+                Text(Format.duration(meeting.durationSeconds))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Text(meeting.directory)
@@ -202,19 +202,6 @@ struct RecordingView: View {
             )
     }
 
-    private func timeString(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-
-    private func openPrivacy(_ pane: String) {
-        guard let url = URL(
-            string: "x-apple.systempreferences:com.apple.preference.security?\(pane)"
-        ) else {
-            return
-        }
-        NSWorkspace.shared.open(url)
-    }
 }
 
 private struct LevelMeter: View {

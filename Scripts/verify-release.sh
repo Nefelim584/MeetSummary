@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TARGET="${1:-dist/MeetSummary-1.0.0.dmg}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEFAULT_VERSION="$(awk -F'"' '/CFBundleShortVersionString:/{print $2; exit}' "$ROOT/project.yml")"
+TARGET="${1:-$ROOT/dist/MeetSummary-${DEFAULT_VERSION:-1.0.0}.dmg}"
 MOUNT=""
 APP=""
+SPCTL_LOG="$(mktemp "${TMPDIR:-/tmp}/meetsummary-spctl.XXXXXX")"
 
 cleanup() {
   if [[ -n "$MOUNT" ]]; then
     hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
   fi
+  rm -f "$SPCTL_LOG"
 }
 trap cleanup EXIT
 
@@ -44,11 +48,11 @@ if [[ "$AUDIO_INPUT" != "true" ]]; then
 fi
 echo "Entitlements: com.apple.security.device.audio-input=true"
 
-if spctl -a -vv "$APP" >/tmp/meetsummary-spctl.txt 2>&1; then
+if spctl -a -vv "$APP" >"$SPCTL_LOG" 2>&1; then
   echo "Gatekeeper: accepted"
 else
   echo "Gatekeeper: not accepted (expected for an ad-hoc build)"
-  sed 's/^/  /' /tmp/meetsummary-spctl.txt
+  sed 's/^/  /' "$SPCTL_LOG"
 fi
 
 echo "OK"

@@ -19,11 +19,17 @@ enum AppTheme {
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
-    static let cool = LinearGradient(
-        colors: [cyan, mint],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+
+    static func statusColor(for processingStatus: String) -> Color {
+        switch processingStatus {
+        case "exported": return mint
+        case "summarized": return cyan
+        case "diarized": return indigo
+        case "transcribed": return violet
+        case "failed": return coral
+        default: return .secondary
+        }
+    }
 
     static func card<Content: View>(
         @ViewBuilder _ content: () -> Content
