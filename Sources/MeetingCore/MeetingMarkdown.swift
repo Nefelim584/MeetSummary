@@ -53,7 +53,7 @@ public enum MeetingMarkdown {
         lines.append("---")
         lines.append("title: \"\(yamlEscaped(title))\"")
         lines.append("date: \(dateFormatter.string(from: meeting.createdAt))")
-        lines.append("duration: \"\(durationString(meeting.durationSeconds))\"")
+        lines.append("duration: \"\(Format.duration(meeting.durationSeconds))\"")
         lines.append("meeting_id: \"\(meeting.id.uuidString)\"")
         lines.append("source: MeetSummary")
         if participantNames.isEmpty {
@@ -143,7 +143,7 @@ public enum MeetingMarkdown {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { continue }
                     lines.append(
-                        "**[\(timestamp(entry.segment.startTime))] \(speaker):** \(text)"
+                        "**[\(Format.timestamp(entry.segment.startTime))] \(speaker):** \(text)"
                     )
                     lines.append("")
                 }
@@ -236,19 +236,6 @@ public enum MeetingMarkdown {
         return SpeakerStore.defaultDisplayName(for: id)
     }
 
-    public static func timestamp(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
-    }
-
-    public static func durationString(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        if total >= 3600 {
-            return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
-        }
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-
     private static func displayTitle(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Meeting" : trimmed
@@ -297,13 +284,12 @@ public enum MeetingExportService {
 
         var deleted: [URL] = []
         if options.deleteAudio {
-            for track in meeting.tracks {
-                let audio = directory.appendingPathComponent(track.fileName, isDirectory: false)
-                if FileManager.default.fileExists(atPath: audio.path) {
-                    try FileManager.default.removeItem(at: audio)
-                    deleted.append(audio)
-                }
-            }
+            let deletion = try MeetingAudioDeletion.deleteAudio(
+                meeting: meeting,
+                directory: directory
+            )
+            deleted = deletion.deletedFiles
+            try library.refresh(meeting: deletion.meeting)
         }
 
         return MeetingExportResult(
@@ -319,34 +305,13 @@ public enum MeetingExportService {
         meeting: MeetingMetadata,
         library: MeetingLibrary
     ) throws -> URL {
-        let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
-        let notes = directory.appendingPathComponent("notes.md", isDirectory: false)
-        let transcript = try? TranscriptStore.load(from: directory)
-        let speakers = SpeakerStore.loadIfPresent(from: directory)
-        let summary = SummaryStore.loadIfPresent(from: directory)
-        let content = MeetingMarkdown.render(
+        let written = try renderAndSyncNotes(
             meeting: meeting,
-            transcript: transcript,
-            speakers: speakers,
-            generatedAt: Date(),
-            summary: summary
+            library: library,
+            requireExisting: false,
+            refreshLibrary: true
         )
-        try MeetingMarkdown.writeAtomically(content, to: notes)
-        try library.refresh(meeting: meeting)
-
-        if let exportPath = try library.meeting(id: meeting.id)?.artifact(.export)?.path {
-            let exportURL = URL(fileURLWithPath: exportPath, isDirectory: false)
-            if !FileManager.default.fileExists(atPath: exportURL.path)
-                || isOwnExport(exportURL, meetingID: meeting.id) {
-                try MeetingMarkdown.writeAtomically(content, to: exportURL)
-                try library.recordExport(
-                    meetingID: meeting.id,
-                    path: exportURL,
-                    notesPath: notes
-                )
-            }
-        }
-        return notes
+        return written[0]
     }
 
     /// Regenerate notes.md and a previously recorded export, if either exists.
@@ -355,12 +320,28 @@ public enum MeetingExportService {
         meeting: MeetingMetadata,
         library: MeetingLibrary
     ) throws -> [URL] {
+        try renderAndSyncNotes(
+            meeting: meeting,
+            library: library,
+            requireExisting: true,
+            refreshLibrary: false
+        )
+    }
+
+    private static func renderAndSyncNotes(
+        meeting: MeetingMetadata,
+        library: MeetingLibrary,
+        requireExisting: Bool,
+        refreshLibrary: Bool
+    ) throws -> [URL] {
         let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
         let notes = directory.appendingPathComponent("notes.md", isDirectory: false)
-        let existing = try library.meeting(id: meeting.id)
-        let exportPath = existing?.artifact(.export)?.path
-        guard FileManager.default.fileExists(atPath: notes.path) || exportPath != nil else {
-            return []
+        let existingExportPath = try library.meeting(id: meeting.id)?.artifact(.export)?.path
+
+        if requireExisting {
+            guard FileManager.default.fileExists(atPath: notes.path) || existingExportPath != nil else {
+                return []
+            }
         }
 
         let transcript = try? TranscriptStore.load(from: directory)
@@ -374,14 +355,18 @@ public enum MeetingExportService {
             summary: summary
         )
         try MeetingMarkdown.writeAtomically(content, to: notes)
-        var refreshed = [notes]
-        if let exportPath {
+        if refreshLibrary {
+            try library.refresh(meeting: meeting)
+        }
+
+        var written = [notes]
+        if let exportPath = existingExportPath {
             let exportURL = URL(fileURLWithPath: exportPath, isDirectory: false)
             // If the user replaced our export with their own file, do not overwrite it.
             if !FileManager.default.fileExists(atPath: exportURL.path)
                 || isOwnExport(exportURL, meetingID: meeting.id) {
                 try MeetingMarkdown.writeAtomically(content, to: exportURL)
-                refreshed.append(exportURL)
+                written.append(exportURL)
                 try library.recordExport(
                     meetingID: meeting.id,
                     path: exportURL,
@@ -389,7 +374,7 @@ public enum MeetingExportService {
                 )
             }
         }
-        return refreshed
+        return written
     }
 
     private static func resolveExportTarget(
@@ -436,8 +421,11 @@ public enum MeetingExportService {
     }
 
     private static func isOwnExport(_ url: URL, meetingID: UUID) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return false
+        }
+        defer { try? handle.close() }
         guard
-            let handle = try? FileHandle(forReadingFrom: url),
             let prefix = try? handle.read(upToCount: 4096),
             let text = String(data: prefix, encoding: .utf8)
         else {
@@ -488,7 +476,10 @@ public struct StorageReport: Codable, Sendable, Equatable {
 }
 
 public enum StorageUsage {
-    public static func report(library: MeetingLibrary) throws -> StorageReport {
+    public static func report(
+        library: MeetingLibrary,
+        recordingsDirectory: URL? = nil
+    ) throws -> StorageReport {
         let meetings = try library.meetings()
         var usage: [StorageMeetingUsage] = []
         var recordingsBytes: Int64 = 0
@@ -496,7 +487,10 @@ public enum StorageUsage {
         var exportBytes: Int64 = 0
 
         for meeting in meetings {
-            let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
+            let directory = recordingsDirectory?.appendingPathComponent(
+                meeting.id.uuidString,
+                isDirectory: true
+            ) ?? URL(fileURLWithPath: meeting.directory, isDirectory: true)
             let directorySize = directorySize(directory)
             let audio = meeting.tracks.reduce(Int64(0)) { total, track in
                 total + fileSize(directory.appendingPathComponent(track.fileName))

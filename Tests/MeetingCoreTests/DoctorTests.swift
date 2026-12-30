@@ -51,13 +51,13 @@ struct DoctorTests {
         )
 
         let report = await Doctor(context: context).run()
-        #expect(report.summary.passed == 13)
+        #expect(report.summary.passed == 14)
         #expect(report.summary.warnings == 0)
         #expect(report.summary.failed == 0)
         #expect(report.summary.skipped == 0)
         #expect(report.healthy)
         #expect(report.checks.allSatisfy { $0.status == .pass })
-        #expect(report.humanReadable().contains("Summary: 13 passed"))
+        #expect(report.humanReadable().contains("Summary: 14 passed"))
         #expect(report.humanReadable().contains("Result: OK"))
     }
 
@@ -104,6 +104,7 @@ struct DoctorTests {
                 xcodeAppURL: nil
             ),
             microphone: .denied,
+            systemAudio: .denied,
             runProcess: { executable, arguments, _, _ in
                 ProcessResult(
                     executable: executable,
@@ -126,8 +127,9 @@ struct DoctorTests {
         #expect(status("cpu.architecture") == .warn)
         #expect(status("memory") == .fail)
         #expect(status("disk.free") == .fail)
-        #expect(status("xcode") == .fail)
+        #expect(status("xcode") == .skipped)
         #expect(status("microphone") == .fail)
+        #expect(status("system.audio") == .fail)
         #expect(status("llm.binary") == .fail)
         #expect(status("models") == .fail)
         #expect(status("llm.endpoint") == .warn)
@@ -136,7 +138,82 @@ struct DoctorTests {
         #expect(status("vault") == .fail)
         #expect(report.summary.failed == 10)
         #expect(report.summary.warnings == 2)
+        #expect(report.summary.skipped == 1)
         #expect(!report.healthy)
+    }
+
+    @Test func checksCustomLLMPresetAndTreatsMissingXcodeAsNonFatal() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let models = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        let modelFile = models.appendingPathComponent("model.gguf")
+        try Data("model".utf8).write(to: modelFile)
+        try makeModelFixtures(in: models)
+
+        let vault = root.appendingPathComponent("vault", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: vault.appendingPathComponent(".obsidian", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let paths = Paths(
+            appSupport: root.appendingPathComponent("app-support", isDirectory: true),
+            recordings: root.appendingPathComponent("recordings", isDirectory: true),
+            models: models,
+            logs: root.appendingPathComponent("logs", isDirectory: true),
+            vault: vault
+        )
+        let llm = LLMConfig(
+            executable: URL(fileURLWithPath: "/bin/echo"),
+            preset: "-CustomPreset",
+            modelPath: modelFile
+        )
+        let context = DoctorContext(
+            paths: paths,
+            llmConfig: llm,
+            systemInfo: SystemInfo(
+                osVersion: OSVersion(major: 26, minor: 7, patch: 3),
+                architecture: "arm64",
+                physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
+                freeDiskBytes: 100 * 1_000_000_000,
+                xcodeAppURL: nil
+            ),
+            microphone: .authorized,
+            systemAudio: .notDetermined,
+            runProcess: { executable, arguments, _, _ in
+                switch executable.lastPathComponent {
+                case "xcode-select":
+                    return ProcessResult(
+                        executable: executable,
+                        arguments: arguments,
+                        exitCode: 0,
+                        stdout: "/Library/Developer/CommandLineTools\n",
+                        stderr: "",
+                        timedOut: false
+                    )
+                default:
+                    return ProcessResult(
+                        executable: executable,
+                        arguments: arguments,
+                        exitCode: 0,
+                        stdout: "Usage:\n  llm.sh -s -CustomPreset\n",
+                        stderr: "",
+                        timedOut: false
+                    )
+                }
+            },
+            checkLLMHealth: { .up(models: ["custom-model"]) }
+        )
+
+        let report = await Doctor(context: context).run()
+        #expect(report.healthy)
+        #expect(report.checks.first { $0.id == "xcode" }?.status == .skipped)
+        #expect(report.checks.first { $0.id == "system.audio" }?.status == .warn)
+        let llmCheck = try #require(report.checks.first { $0.id == "llm.binary" })
+        #expect(llmCheck.status == .pass)
+        #expect(llmCheck.detail.contains("-CustomPreset"))
     }
 
     private func makeProcessCheck(selectedDeveloperPath: String) -> DoctorContext.ProcessCheck {

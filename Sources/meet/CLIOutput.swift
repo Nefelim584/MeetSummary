@@ -21,3 +21,12 @@ enum CLIOutput {
         FileHandle.standardError.write(Data((message + "\n").utf8))
     }
 }
+
+extension String {
+    func padded(_ length: Int) -> String {
+        if count >= length {
+            return self
+        }
+        return self + String(repeating: " ", count: length - count)
+    }
+}

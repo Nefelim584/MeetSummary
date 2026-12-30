@@ -131,9 +131,9 @@ There is no analytics, no crash upload, and no cloud fallback. Logs redact trans
 make build
 make doctor
 
-# 2. Build and launch the app
+# 2. Build, sign, install/update /Applications/MeetSummary.app
 make app
-open .build/DerivedData/Build/Products/Debug/MeetSummary.app
+open /Applications/MeetSummary.app
 
 # 3. Optional: install the CLI as ~/bin/meet
 make install-cli
@@ -210,7 +210,7 @@ Release signing, notarization, DMG packaging, and the clean-account checklist ar
 
 ```bash
 make test          # swift test (Swift Testing)
-make app           # XcodeGen + xcodebuild + stable re-sign
+make app           # XcodeGen + xcodebuild + stable re-sign + update /Applications
 make doctor        # machine / permissions / LLM checks
 make version       # version + paths
 make clean         # remove build products

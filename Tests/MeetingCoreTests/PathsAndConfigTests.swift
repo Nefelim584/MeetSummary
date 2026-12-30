@@ -153,4 +153,65 @@ struct PathsAndConfigTests {
         #expect(config.paths.appSupport == appSupport)
         #expect(config.llm.port == 9123)
     }
+
+    @Test func llmConfigEnforcesLoopbackHostByDefault() {
+        #expect(LLMConfig.isLoopbackHost("127.0.0.1"))
+        #expect(LLMConfig.isLoopbackHost("127.0.0.2"))
+        #expect(LLMConfig.isLoopbackHost("localhost"))
+        #expect(LLMConfig.isLoopbackHost("LOCALHOST"))
+        #expect(LLMConfig.isLoopbackHost("::1"))
+        #expect(LLMConfig.isLoopbackHost("[::1]"))
+        #expect(!LLMConfig.isLoopbackHost("192.168.1.50"))
+        #expect(!LLMConfig.isLoopbackHost("api.example.com"))
+        #expect(!LLMConfig.isLoopbackHost("127.0.0.1.evil.com"))
+        #expect(!LLMConfig.isLoopbackHost("0.0.0.0"))
+
+        let rejected = LLMConfig.live(
+            environment: [
+                "MEETSUM_LLM_HOST": "192.168.1.50",
+                "PATH": "/nonexistent",
+            ],
+            homeDirectory: home
+        )
+        #expect(rejected.host == "127.0.0.1")
+
+        let allowed = LLMConfig.live(
+            environment: [
+                "MEETSUM_LLM_HOST": "192.168.1.50",
+                "MEETSUM_LLM_ALLOW_REMOTE": "1",
+                "PATH": "/nonexistent",
+            ],
+            homeDirectory: home
+        )
+        #expect(allowed.host == "192.168.1.50")
+    }
+
+    @Test func llmConfigOverridingEndpointPreservesSchemePathAndDefaultPort() throws {
+        let base = LLMConfig.live(environment: ["PATH": "/nonexistent"], homeDirectory: home)
+
+        let httpsProxy = try base.overridingEndpoint(urlString: "https://localhost/api/llm/")
+        #expect(httpsProxy.baseURL.absoluteString == "https://localhost/api/llm")
+        #expect(httpsProxy.modelsURL.absoluteString == "https://localhost/api/llm/v1/models")
+        #expect(httpsProxy.chatCompletionsURL.absoluteString == "https://localhost/api/llm/v1/chat/completions")
+        #expect(httpsProxy.port == 443)
+
+        let ipv6 = try base.overridingEndpoint(urlString: "http://[::1]:9001/local")
+        #expect(ipv6.modelsURL.absoluteString == "http://[::1]:9001/local/v1/models")
+        #expect(ipv6.chatCompletionsURL.absoluteString == "http://[::1]:9001/local/v1/chat/completions")
+        #expect(ipv6.port == 9001)
+
+        #expect(throws: LLMConfigError.nonLoopbackHost("llm.example.com")) {
+            _ = try base.overridingEndpoint(urlString: "https://llm.example.com/openai")
+        }
+
+        let optedInRemote = try base.overridingEndpoint(
+            urlString: "https://llm.example.com/openai",
+            allowRemote: true
+        )
+        #expect(optedInRemote.modelsURL.absoluteString == "https://llm.example.com/openai/v1/models")
+
+        #expect(throws: LLMConfigError.invalidEndpointURL("ftp://127.0.0.1:8090")) {
+            _ = try base.overridingEndpoint(urlString: "ftp://127.0.0.1:8090")
+        }
+    }
 }

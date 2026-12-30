@@ -58,6 +58,18 @@ public struct Paths: Sendable, Equatable {
             vault: vault
         )
     }
+
+    public func meetingDirectory(for id: UUID) -> URL {
+        recordings.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    /// Directory containing compiled Silero VAD `.mlmodelc` bundles (`<models>/silero-vad-coreml`).
+    /// Both `TranscriptionService` (via `DownloadUtils.loadModels(.vad, directory: paths.models)`)
+    /// and `ModelHealth` resolve Silero VAD from this exact location, regardless of the folder
+    /// name configured in `MEETSUM_MODELS_DIR`.
+    public var vadModelDirectory: URL {
+        models.appendingPathComponent("silero-vad-coreml", isDirectory: true)
+    }
 }
 
 public struct AppConfig: Sendable, Equatable {

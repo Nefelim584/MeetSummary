@@ -54,4 +54,35 @@ struct DiagnosticsReportTests {
         let notes = try #require(json["notes"] as? [String])
         #expect(notes.contains { $0.contains("redacted") })
     }
+
+    @Test func copiesOnlyMeetLogsAndExcludesLLMServerLog() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MeetSummaryDiagTests-\(UUID().uuidString)", isDirectory: true)
+        let logs = root.appendingPathComponent("Logs", isDirectory: true)
+        let dest = root.appendingPathComponent("StagedLogs", isDirectory: true)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Data("app log".utf8).write(to: logs.appendingPathComponent("meet.log"))
+        try Data("rotated log".utf8).write(to: logs.appendingPathComponent("meet.log.1"))
+        try Data("PROMPT WITH SECRET TRANSCRIPT".utf8).write(
+            to: logs.appendingPathComponent("llm-server.log")
+        )
+        try Data("OLD PROMPT".utf8).write(
+            to: logs.appendingPathComponent("llm-server.log.1")
+        )
+        try Data("other".utf8).write(to: logs.appendingPathComponent("unrelated.txt"))
+
+        let count = try DiagnosticsReport.copyRedactedLogs(from: logs, to: dest)
+        #expect(count == 2)
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("meet.log").path))
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("meet.log.1").path))
+        #expect(!FileManager.default.fileExists(atPath: dest.appendingPathComponent("llm-server.log").path))
+        #expect(!FileManager.default.fileExists(atPath: dest.appendingPathComponent("llm-server.log.1").path))
+        #expect(!FileManager.default.fileExists(atPath: dest.appendingPathComponent("unrelated.txt").path))
+
+        let zipURL = root.appendingPathComponent("diagnostics.zip")
+        try await DiagnosticsReport.archiveDirectory(dest, to: zipURL)
+        #expect(FileManager.default.fileExists(atPath: zipURL.path))
+    }
 }

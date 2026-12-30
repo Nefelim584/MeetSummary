@@ -8,6 +8,8 @@ public struct ProcessResult: Sendable, Equatable {
     public let stdout: String
     public let stderr: String
     public let timedOut: Bool
+    public let cancelled: Bool
+    public let outputTruncated: Bool
 
     public init(
         executable: URL,
@@ -15,7 +17,9 @@ public struct ProcessResult: Sendable, Equatable {
         exitCode: Int32,
         stdout: String,
         stderr: String,
-        timedOut: Bool
+        timedOut: Bool,
+        cancelled: Bool = false,
+        outputTruncated: Bool = false
     ) {
         self.executable = executable
         self.arguments = arguments
@@ -23,10 +27,12 @@ public struct ProcessResult: Sendable, Equatable {
         self.stdout = stdout
         self.stderr = stderr
         self.timedOut = timedOut
+        self.cancelled = cancelled
+        self.outputTruncated = outputTruncated
     }
 
     public var succeeded: Bool {
-        !timedOut && exitCode == 0
+        !timedOut && !cancelled && exitCode == 0
     }
 
     public var combinedOutput: String {
@@ -49,7 +55,15 @@ public protocol ProcessRunning: Sendable {
 }
 
 public struct ProcessRunner: ProcessRunning {
-    public init() {}
+    /// Default per-stream capture cap (4 MiB). Excess bytes are still drained to EOF
+    /// so child processes never block on a full kernel pipe buffer.
+    public static let defaultMaxOutputBytes = 4 * 1024 * 1024
+
+    public let maxOutputBytes: Int
+
+    public init(maxOutputBytes: Int = ProcessRunner.defaultMaxOutputBytes) {
+        self.maxOutputBytes = max(0, maxOutputBytes)
+    }
 
     public func run(
         executable: URL,
@@ -57,26 +71,97 @@ public struct ProcessRunner: ProcessRunning {
         environment: [String: String]? = nil,
         timeout: TimeInterval = 10
     ) async -> ProcessResult {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(
-                    returning: Self.runSynchronously(
-                        executable: executable,
-                        arguments: arguments,
-                        environment: environment,
-                        timeout: timeout
-                    )
-                )
+        await run(
+            executable: executable,
+            arguments: arguments,
+            environment: environment,
+            timeout: timeout,
+            maxOutputBytes: maxOutputBytes
+        )
+    }
+
+    private static let ioQueue = DispatchQueue(
+        label: "com.nefelim584.MeetSummary.process-io",
+        qos: .userInitiated
+    )
+
+    public func run(
+        executable: URL,
+        arguments: [String] = [],
+        environment: [String: String]? = nil,
+        timeout: TimeInterval = 10,
+        maxOutputBytes: Int
+    ) async -> ProcessResult {
+        let controller = ProcessController()
+        let byteCap = max(0, maxOutputBytes)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Self.executeAsync(
+                    executable: executable,
+                    arguments: arguments,
+                    environment: environment,
+                    timeout: timeout,
+                    maxOutputBytes: byteCap,
+                    controller: controller
+                ) { result in
+                    continuation.resume(returning: result)
+                }
             }
+        } onCancel: {
+            controller.cancel()
         }
     }
 
-    private static func runSynchronously(
+    /// Synchronous variant sharing the exact same non-blocking pipe draining, byte cap,
+    /// and race-free timeout/SIGKILL teardown as `run(...)`.
+    public static func runSync(
+        executable: URL,
+        arguments: [String] = [],
+        environment: [String: String]? = nil,
+        timeout: TimeInterval = 60,
+        maxOutputBytes: Int = ProcessRunner.defaultMaxOutputBytes
+    ) -> ProcessResult {
+        let semaphore = DispatchSemaphore(value: 0)
+        let resultBox = ResultBox()
+        executeAsync(
+            executable: executable,
+            arguments: arguments,
+            environment: environment,
+            timeout: timeout,
+            maxOutputBytes: max(0, maxOutputBytes),
+            controller: ProcessController()
+        ) { result in
+            resultBox.set(result)
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return resultBox.get()!
+    }
+
+    private static func executeAsync(
         executable: URL,
         arguments: [String],
         environment: [String: String]?,
-        timeout: TimeInterval
-    ) -> ProcessResult {
+        timeout: TimeInterval,
+        maxOutputBytes: Int,
+        controller: ProcessController,
+        completion: @escaping @Sendable (ProcessResult) -> Void
+    ) {
+        if controller.isCancelledBeforeStart() {
+            completion(
+                ProcessResult(
+                    executable: executable,
+                    arguments: arguments,
+                    exitCode: -1,
+                    stdout: "",
+                    stderr: "Process cancelled.",
+                    timedOut: false,
+                    cancelled: true
+                )
+            )
+            return
+        }
+
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -91,86 +176,322 @@ public struct ProcessRunner: ProcessRunning {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
+        let attached = controller.prepareLaunch(process)
+        guard attached else {
+            try? stdoutPipe.fileHandleForReading.close()
+            try? stdoutPipe.fileHandleForWriting.close()
+            try? stderrPipe.fileHandleForReading.close()
+            try? stderrPipe.fileHandleForWriting.close()
+            completion(
+                ProcessResult(
+                    executable: executable,
+                    arguments: arguments,
+                    exitCode: -1,
+                    stdout: "",
+                    stderr: "Process cancelled.",
+                    timedOut: false,
+                    cancelled: true
+                )
+            )
+            return
+        }
+
+        let group = DispatchGroup()
+        let stdoutBox = StreamCaptureBox()
+        let stderrBox = StreamCaptureBox()
+        let exitCodeBox = ExitCodeBox()
+
+        group.enter()
+        process.terminationHandler = { finished in
+            exitCodeBox.set(finished.terminationStatus)
+            controller.markExited()
+            group.leave()
+        }
+
         do {
             try process.run()
         } catch {
-            return ProcessResult(
-                executable: executable,
-                arguments: arguments,
-                exitCode: -1,
-                stdout: "",
-                stderr: error.localizedDescription,
-                timedOut: false
+            process.terminationHandler = nil
+            controller.markExited()
+            group.leave()
+            try? stdoutPipe.fileHandleForReading.close()
+            try? stdoutPipe.fileHandleForWriting.close()
+            try? stderrPipe.fileHandleForReading.close()
+            try? stderrPipe.fileHandleForWriting.close()
+            completion(
+                ProcessResult(
+                    executable: executable,
+                    arguments: arguments,
+                    exitCode: -1,
+                    stdout: "",
+                    stderr: error.localizedDescription,
+                    timedOut: false
+                )
+            )
+            return
+        }
+
+        // Close parent copies of write descriptors immediately so readers observe EOF cleanly.
+        try? stdoutPipe.fileHandleForWriting.close()
+        try? stderrPipe.fileHandleForWriting.close()
+
+        // If cancel arrived right during `process.run()`, terminate immediately now that PID exists.
+        controller.markStartedAndStartTimeout(timeout: max(0.05, timeout))
+
+        // Drain stdout and stderr with non-blocking DispatchSourceRead on a dedicated queue so
+        // waiting children never consume GCD global worker threads.
+        startNonBlockingDrain(
+            handle: stdoutPipe.fileHandleForReading,
+            maxBytes: maxOutputBytes,
+            into: stdoutBox,
+            group: group
+        )
+        startNonBlockingDrain(
+            handle: stderrPipe.fileHandleForReading,
+            maxBytes: maxOutputBytes,
+            into: stderrBox,
+            group: group
+        )
+
+        group.notify(queue: ioQueue) {
+            let out = stdoutBox.get()
+            let err = stderrBox.get()
+            let state = controller.finalState()
+            completion(
+                ProcessResult(
+                    executable: executable,
+                    arguments: arguments,
+                    exitCode: exitCodeBox.get(),
+                    stdout: String(decoding: out.data, as: UTF8.self),
+                    stderr: String(decoding: err.data, as: UTF8.self),
+                    timedOut: state.timedOut,
+                    cancelled: state.cancelled,
+                    outputTruncated: out.truncated || err.truncated
+                )
             )
         }
+    }
 
-        let processBox = ProcessBox(process)
-        let stdoutBox = DataBox()
-        let stderrBox = DataBox()
-        let stdoutHandle = HandleBox(stdoutPipe.fileHandleForReading)
-        let stderrHandle = HandleBox(stderrPipe.fileHandleForReading)
-
-        let readers = DispatchGroup()
-        readers.enter()
-        DispatchQueue.global(qos: .utility).async {
-            stdoutBox.set(stdoutHandle.handle.readDataToEndOfFile())
-            readers.leave()
-        }
-        readers.enter()
-        DispatchQueue.global(qos: .utility).async {
-            stderrBox.set(stderrHandle.handle.readDataToEndOfFile())
-            readers.leave()
+    private static func startNonBlockingDrain(
+        handle: FileHandle,
+        maxBytes: Int,
+        into box: StreamCaptureBox,
+        group: DispatchGroup
+    ) {
+        group.enter()
+        let fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         }
 
-        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        timer.schedule(deadline: .now() + max(0.1, timeout))
-        timer.setEventHandler {
-            guard processBox.markTimedOut() else { return }
-            processBox.process.terminate()
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
-                if processBox.process.isRunning {
-                    kill(processBox.process.processIdentifier, SIGKILL)
+        let handleBox = HandleBox(handle)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+        let state = NonBlockingDrainState(maxBytes: maxBytes)
+
+        source.setEventHandler {
+            var buffer = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                    guard let base = raw.baseAddress else { return 0 }
+                    return Darwin.read(fd, base, raw.count)
+                }
+                if count > 0 {
+                    state.append(buffer, count: count)
+                } else if count == 0 {
+                    source.cancel()
+                    return
+                } else {
+                    let err = errno
+                    if err == EINTR {
+                        continue
+                    }
+                    if err == EAGAIN || err == EWOULDBLOCK {
+                        return
+                    }
+                    source.cancel()
+                    return
                 }
             }
         }
-        timer.resume()
 
-        process.waitUntilExit()
-        timer.cancel()
-        readers.wait()
+        source.setCancelHandler {
+            let (data, truncated) = state.finish()
+            box.set(data, truncated: truncated)
+            try? handleBox.handle.close()
+            group.leave()
+        }
 
-        return ProcessResult(
-            executable: executable,
-            arguments: arguments,
-            exitCode: process.terminationStatus,
-            stdout: String(decoding: stdoutBox.get(), as: UTF8.self),
-            stderr: String(decoding: stderrBox.get(), as: UTF8.self),
-            timedOut: processBox.didTimeOut
-        )
+        source.resume()
     }
 }
 
-private final class ProcessBox: @unchecked Sendable {
-    let process: Process
+private final class NonBlockingDrainState: @unchecked Sendable {
+    private let maxBytes: Int
+    private var captured = Data()
+    private var truncated = false
+
+    init(maxBytes: Int) {
+        self.maxBytes = maxBytes
+    }
+
+    func append(_ buffer: [UInt8], count: Int) {
+        if captured.count < maxBytes {
+            let remaining = maxBytes - captured.count
+            if count <= remaining {
+                captured.append(buffer, count: count)
+            } else {
+                captured.append(buffer, count: remaining)
+                truncated = true
+            }
+        } else {
+            truncated = true
+        }
+    }
+
+    func finish() -> (Data, Bool) {
+        (captured, truncated)
+    }
+}
+
+private final class ExitCodeBox: @unchecked Sendable {
     private let lock = NSLock()
+    private var code: Int32 = -1
+
+    func set(_ value: Int32) {
+        lock.withLock { code = value }
+    }
+
+    func get() -> Int32 {
+        lock.withLock { code }
+    }
+}
+
+private final class ResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: ProcessResult?
+
+    func set(_ value: ProcessResult) {
+        lock.withLock { result = value }
+    }
+
+    func get() -> ProcessResult? {
+        lock.withLock { result }
+    }
+}
+
+private final class ProcessController: @unchecked Sendable {
+    private static let timerQueue = DispatchQueue(
+        label: "com.nefelim584.MeetSummary.process-timer",
+        qos: .userInitiated
+    )
+
+    private let lock = NSLock()
+    private var process: Process?
+    private var started = false
+    private var exited = false
     private var timedOut = false
+    private var cancelled = false
+    private var terminationScheduled = false
+    private var timeoutTimer: DispatchSourceTimer?
+    private var killTimer: DispatchSourceTimer?
 
-    init(_ process: Process) {
-        self.process = process
+    func isCancelledBeforeStart() -> Bool {
+        lock.withLock { cancelled }
     }
 
-    func markTimedOut() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !timedOut else { return false }
-        timedOut = true
-        return true
+    func prepareLaunch(_ process: Process) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            self.process = process
+            return true
+        }
     }
 
-    var didTimeOut: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return timedOut
+    func markStartedAndStartTimeout(timeout: TimeInterval) {
+        let shouldTerminateNow: Process? = lock.withLock {
+            started = true
+            if cancelled {
+                if !terminationScheduled {
+                    terminationScheduled = true
+                    scheduleKillTimerLocked(graceSeconds: 0.5)
+                    return process
+                }
+                return nil
+            }
+            let timer = DispatchSource.makeTimerSource(queue: Self.timerQueue)
+            timer.schedule(deadline: .now() + timeout)
+            timer.setEventHandler { [weak self] in
+                self?.triggerTimeout()
+            }
+            timeoutTimer = timer
+            timer.resume()
+            return nil
+        }
+        shouldTerminateNow?.terminate()
+    }
+
+    func cancel() {
+        let target: Process? = lock.withLock {
+            guard !exited else { return nil }
+            cancelled = true
+            guard started, !terminationScheduled else { return nil }
+            terminationScheduled = true
+            timeoutTimer?.cancel()
+            timeoutTimer = nil
+            scheduleKillTimerLocked(graceSeconds: 0.5)
+            return process
+        }
+        target?.terminate()
+    }
+
+    private func triggerTimeout() {
+        let target: Process? = lock.withLock {
+            guard !exited else { return nil }
+            timedOut = true
+            guard started, !terminationScheduled else { return nil }
+            terminationScheduled = true
+            timeoutTimer?.cancel()
+            timeoutTimer = nil
+            scheduleKillTimerLocked(graceSeconds: 2.0)
+            return process
+        }
+        target?.terminate()
+    }
+
+    private func scheduleKillTimerLocked(graceSeconds: TimeInterval) {
+        killTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: Self.timerQueue)
+        timer.schedule(deadline: .now() + graceSeconds)
+        timer.setEventHandler { [weak self] in
+            self?.forceKillIfStillRunning()
+        }
+        killTimer = timer
+        timer.resume()
+    }
+
+    private func forceKillIfStillRunning() {
+        lock.withLock {
+            guard !exited, let process, process.isRunning else { return }
+            let pid = process.processIdentifier
+            if pid > 0 {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
+
+    func markExited() {
+        lock.withLock {
+            exited = true
+            timeoutTimer?.cancel()
+            timeoutTimer = nil
+            killTimer?.cancel()
+            killTimer = nil
+        }
+    }
+
+    func finalState() -> (timedOut: Bool, cancelled: Bool) {
+        lock.withLock { (timedOut, cancelled) }
     }
 }
 
@@ -182,19 +503,19 @@ private final class HandleBox: @unchecked Sendable {
     }
 }
 
-private final class DataBox: @unchecked Sendable {
+private final class StreamCaptureBox: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
+    private var truncated = false
 
-    func set(_ value: Data) {
-        lock.lock()
-        data = value
-        lock.unlock()
+    func set(_ value: Data, truncated: Bool) {
+        lock.withLock {
+            self.data = value
+            self.truncated = truncated
+        }
     }
 
-    func get() -> Data {
-        lock.lock()
-        defer { lock.unlock() }
-        return data
+    func get() -> (data: Data, truncated: Bool) {
+        lock.withLock { (data, truncated) }
     }
 }

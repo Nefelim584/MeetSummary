@@ -173,6 +173,105 @@ struct DiarizationServiceTests {
         #expect(diarizeCalls == 0)
         #expect(outcome.transcript.warnings.contains { $0.kind == .echoSuspected })
     }
+
+    @Test func unloadsEngineWhenDiarizationFails() async throws {
+        let fake = FakeDiarizationEngine(
+            turns: fixtureTurns,
+            diarizeError: DiarizationEngineError.processingFailed("simulated failure")
+        )
+        let fixture = try makeFixture(fake: fake)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let service = DiarizationService(dependencies: fixture.dependencies)
+
+        do {
+            _ = try await service.diarize(
+                meeting: fixture.meeting,
+                transcript: fixture.transcript,
+                options: DiarizationOptions()
+            )
+            Issue.record("expected processingFailed")
+        } catch is DiarizationEngineError {
+            // expected
+        }
+
+        #expect(await fake.unloadCalls == 1)
+        #expect(await service.hasLoadedEngine == false)
+    }
+
+    @Test func unloadsEngineWhenCancelledMidDiarization() async throws {
+        let fake = FakeDiarizationEngine(
+            turns: fixtureTurns,
+            diarizeError: CancellationError()
+        )
+        let fixture = try makeFixture(fake: fake)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let service = DiarizationService(dependencies: fixture.dependencies)
+
+        do {
+            _ = try await service.diarize(
+                meeting: fixture.meeting,
+                transcript: fixture.transcript,
+                options: DiarizationOptions()
+            )
+            Issue.record("expected CancellationError")
+        } catch is CancellationError {
+            // expected
+        }
+
+        #expect(await fake.unloadCalls == 1)
+        #expect(await service.hasLoadedEngine == false)
+    }
+
+    @Test func recomputesTopLevelWarningsOnReDiarizationAndReusesPreloadedAudio() async throws {
+        let convertCounter = ConvertCounter()
+        let emptyFake = FakeDiarizationEngine(turns: [])
+        var fixture = try makeFixture(fake: emptyFake)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.dependencies.convertAudio = { _ in
+            convertCounter.increment()
+            return [Float](repeating: 0, count: 1_600)
+        }
+
+        // Inject a stale top-level echo warning even though mic and system words differ.
+        fixture.transcript.warnings = [
+            TranscriptWarning(kind: .echoSuspected, message: "stale echo"),
+        ]
+
+        let emptyService = DiarizationService(dependencies: fixture.dependencies)
+        let first = try await emptyService.diarize(
+            meeting: fixture.meeting,
+            transcript: fixture.transcript,
+            options: DiarizationOptions(),
+            preloadedAudio: [.system: [Float](repeating: 0.1, count: 1_600)]
+        )
+
+        // Preloaded audio avoided re-decoding system.wav; stale echo warning was dropped;
+        // fresh track-level `.speakerUncertain` warning surfaced in top-level `warnings`.
+        #expect(convertCounter.value == 0)
+        #expect(!first.transcript.warnings.contains { $0.kind == .echoSuspected })
+        #expect(first.transcript.warnings.contains { $0.kind == .speakerUncertain })
+
+        // Re-diarize with valid turns -> stale `.speakerUncertain` warning disappears cleanly.
+        let cleanFake = FakeDiarizationEngine(turns: fixtureTurns)
+        fixture.dependencies.makeEngine = { cleanFake }
+        let cleanService = DiarizationService(dependencies: fixture.dependencies)
+        let second = try await cleanService.diarize(
+            meeting: fixture.meeting,
+            transcript: first.transcript,
+            options: DiarizationOptions(),
+            preloadedAudio: [.system: [Float](repeating: 0.1, count: 1_600)]
+        )
+        #expect(convertCounter.value == 0)
+        #expect(!second.transcript.warnings.contains { $0.kind == .speakerUncertain })
+    }
+}
+
+private final class ConvertCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }
 
 private actor FakeDiarizationEngine: DiarizationEngine {
@@ -183,15 +282,19 @@ private actor FakeDiarizationEngine: DiarizationEngine {
         sampleRate: 16_000
     )
     private let turns: [DiarizationTurn]
+    private let diarizeError: Error?
     private var _loadCalls = 0
     private var _diarizeCalls = 0
+    private var _unloadCalls = 0
 
-    init(turns: [DiarizationTurn]) {
+    init(turns: [DiarizationTurn], diarizeError: Error? = nil) {
         self.turns = turns
+        self.diarizeError = diarizeError
     }
 
     var loadCalls: Int { _loadCalls }
     var diarizeCalls: Int { _diarizeCalls }
+    var unloadCalls: Int { _unloadCalls }
 
     func loadModels(progress: @escaping @Sendable (String) -> Void) async throws {
         _loadCalls += 1
@@ -200,6 +303,9 @@ private actor FakeDiarizationEngine: DiarizationEngine {
 
     func diarize(samples: [Float]) async throws -> DiarizationOutput {
         _diarizeCalls += 1
+        if let diarizeError {
+            throw diarizeError
+        }
         return DiarizationOutput(
             turns: turns,
             speakerCount: Set(turns.map(\.speakerID)).count,
@@ -207,7 +313,9 @@ private actor FakeDiarizationEngine: DiarizationEngine {
         )
     }
 
-    func unload() async {}
+    func unload() async {
+        _unloadCalls += 1
+    }
 }
 
 private struct Fixture {

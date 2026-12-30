@@ -1,3 +1,4 @@
+import MeetingAppCore
 import MeetingCore
 import SwiftUI
 
@@ -79,7 +80,7 @@ struct LiveCaptionView: View {
                 Text(segment.track == .mic ? "Me" : "Them")
                     .font(.caption.bold())
                     .foregroundStyle(segment.track == .mic ? AppTheme.indigo : AppTheme.mint)
-                Text(timeString(segment.startTime))
+                Text(Format.elapsed(segment.startTime))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -178,8 +179,4 @@ struct LiveCaptionView: View {
         )
     }
 
-    private func timeString(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
 }

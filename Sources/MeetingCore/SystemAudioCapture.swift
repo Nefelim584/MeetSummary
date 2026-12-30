@@ -1,28 +1,26 @@
+import AVFoundation
 import CoreAudio
 import Foundation
 
 final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
+    private static let ioQueueKey = DispatchSpecificKey<UInt8>()
+
     private let url: URL
     private let levelHandler: @Sendable (Float) -> Void
     private let interruptionHandler: @Sendable (String) -> Void
     private let samplesHandler: (@Sendable ([Float]) -> Void)?
     private let lock = NSLock()
-    private let ioQueue = DispatchQueue(
-        label: "com.nefelim584.MeetSummary.system-audio",
-        qos: .userInitiated
-    )
+    private let ioQueue: DispatchQueue
 
     private var tapID: AudioObjectID = 0
     private var aggregateDeviceID: AudioObjectID = 0
     private var ioProcID: AudioDeviceIOProcID?
-    private var format: AudioStreamBasicDescription?
-    private var writer: WAVFileWriter?
+    private var processor: SystemAudioSampleProcessor?
+    private var writer: QueuedWAVWriter?
     private var firstHostTimeValue: UInt64?
-    private var lastError: Error?
     private var running = false
     private var sampleRateValue: Double = 0
     private var channelCountValue: Int = 0
-    private var scratch: [Int16] = []
     private var listenerBlock: AudioObjectPropertyListenerBlock?
     private var listenerAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,
@@ -64,6 +62,12 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
         self.levelHandler = levelHandler
         self.interruptionHandler = interruptionHandler
         self.samplesHandler = samplesHandler
+        let queue = DispatchQueue(
+            label: "com.nefelim584.MeetSummary.system-audio",
+            qos: .userInitiated
+        )
+        queue.setSpecific(key: Self.ioQueueKey, value: 1)
+        self.ioQueue = queue
     }
 
     func start() throws {
@@ -198,27 +202,20 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
             }
         }
 
-        guard actualFormat.mSampleRate == 48_000 else {
-            throw AudioCaptureError.unsupportedTapFormat(Self.describe(actualFormat))
-        }
-        guard actualFormat.mFormatID == kAudioFormatLinearPCM else {
-            throw AudioCaptureError.unsupportedTapFormat(Self.describe(actualFormat))
-        }
-
-        let channels = Int(actualFormat.mChannelsPerFrame)
-        guard channels == 1 || channels == 2 else {
-            throw AudioCaptureError.unsupportedTapFormat(Self.describe(actualFormat))
-        }
-        let bits = Int(actualFormat.mBitsPerChannel)
-        let isFloat = (actualFormat.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-        guard (isFloat && bits == 32) || (!isFloat && bits == 16) else {
-            throw AudioCaptureError.unsupportedTapFormat(Self.describe(actualFormat))
-        }
-
-        let writer = try WAVFileWriter(url: url, sampleRate: 48_000, channelCount: channels)
+        let processor = try SystemAudioSampleProcessor(
+            inputFormat: actualFormat,
+            targetSampleRate: 48_000
+        )
+        let channels = processor.channelCount
+        let writer = try QueuedWAVWriter(
+            url: url,
+            sampleRate: 48_000,
+            channelCount: channels,
+            label: "system"
+        )
         lock.lock()
         self.writer = writer
-        self.format = actualFormat
+        self.processor = processor
         self.sampleRateValue = 48_000
         self.channelCountValue = channels
         self.running = true
@@ -298,29 +295,33 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
         if tapID != 0 {
             _ = AudioHardwareDestroyProcessTap(tapID)
         }
+        // Drain any in-flight handleInput block before finish() closes the writer.
+        if DispatchQueue.getSpecific(key: Self.ioQueueKey) == nil {
+            ioQueue.sync {}
+        }
     }
 
     func finish() throws {
-        lock.lock()
-        let writer = self.writer
-        let error = self.lastError
-        lock.unlock()
-
-        try writer?.finish()
-        if let error {
+        let writer = lock.withLock { self.writer }
+        do {
+            try writer?.finish()
+        } catch let error as AudioCaptureError {
+            throw error
+        } catch {
             throw AudioCaptureError.captureFailed(error.localizedDescription)
         }
     }
 
     private func cleanup() {
         stop()
-        lock.lock()
-        let writer = self.writer
-        self.writer = nil
-        self.format = nil
-        self.sampleRateValue = 0
-        self.channelCountValue = 0
-        lock.unlock()
+        let writer: QueuedWAVWriter? = lock.withLock {
+            let current = self.writer
+            self.writer = nil
+            self.processor = nil
+            self.sampleRateValue = 0
+            self.channelCountValue = 0
+            return current
+        }
         try? writer?.finish()
     }
 
@@ -329,13 +330,10 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
         now: UnsafePointer<AudioTimeStamp>,
         inputTime: UnsafePointer<AudioTimeStamp>
     ) {
-        lock.lock()
-        let running = self.running
-        let writer = self.writer
-        let format = self.format
-        lock.unlock()
-
-        guard running, let writer, let format else { return }
+        let state: (running: Bool, writer: QueuedWAVWriter?, processor: SystemAudioSampleProcessor?) = lock.withLock {
+            (self.running, self.writer, self.processor)
+        }
+        guard state.running, let writer = state.writer, let processor = state.processor else { return }
 
         let hostTime = inputTime.pointee.mHostTime != 0
             ? inputTime.pointee.mHostTime
@@ -344,113 +342,22 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
             setFirstHostTimeIfNeeded(hostTime)
         }
 
-        let buffers = UnsafeMutableAudioBufferListPointer(
-            UnsafeMutablePointer(mutating: inputData)
-        )
-        guard !buffers.isEmpty else { return }
-
-        let channels = Int(format.mChannelsPerFrame)
-        let isFloat = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-        let nonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
-        let bytesPerSample = Int(format.mBitsPerChannel / 8)
-        guard channels > 0, bytesPerSample > 0 else { return }
-
-        let frames: Int
-        if nonInterleaved {
-            frames = Int(buffers[0].mDataByteSize) / bytesPerSample
-        } else {
-            frames = Int(buffers[0].mDataByteSize) / (bytesPerSample * channels)
-        }
-        guard frames > 0 else { return }
-
-        let sampleCount = frames * channels
-        if scratch.count < sampleCount {
-            scratch = [Int16](repeating: 0, count: sampleCount)
-        }
-
-        if isFloat {
-            if nonInterleaved {
-                for channel in 0..<channels {
-                    guard channel < buffers.count, let data = buffers[channel].mData else {
-                        continue
-                    }
-                    let samples = data.assumingMemoryBound(to: Float.self)
-                    let channelFrames = Int(buffers[channel].mDataByteSize) / 4
-                    let count = min(frames, channelFrames)
-                    for index in 0..<count {
-                        scratch[index * channels + channel] = Self.int16(samples[index])
-                    }
-                }
-            } else {
-                guard let data = buffers[0].mData else { return }
-                let samples = data.assumingMemoryBound(to: Float.self)
-                for index in 0..<sampleCount {
-                    scratch[index] = Self.int16(samples[index])
-                }
-            }
-        } else if nonInterleaved {
-            for channel in 0..<channels {
-                guard channel < buffers.count, let data = buffers[channel].mData else {
-                    continue
-                }
-                let samples = data.assumingMemoryBound(to: Int16.self)
-                let channelFrames = Int(buffers[channel].mDataByteSize) / 2
-                let count = min(frames, channelFrames)
-                for index in 0..<count {
-                    scratch[index * channels + channel] = samples[index]
-                }
-            }
-        } else {
-            guard let data = buffers[0].mData else { return }
-            let samples = data.assumingMemoryBound(to: Int16.self)
-            for index in 0..<sampleCount {
-                scratch[index] = samples[index]
-            }
-        }
-
-        let level = scratch.withUnsafeBufferPointer { samples -> Float in
-            guard let address = samples.baseAddress else { return 0 }
-            return AudioLevels.normalized(rms: AudioLevels.rms(address, count: sampleCount))
-        }
-        levelHandler(level)
-
-        if let samplesHandler {
-            samplesHandler(Self.monoFloatSamples(
-                from: scratch,
-                frames: frames,
-                channels: channels
-            ))
-        }
-
         do {
-            try scratch.withUnsafeBufferPointer { samples in
-                guard let address = samples.baseAddress else { return }
-                try writer.write(address, frameCount: frames)
+            guard let chunk = try processor.process(
+                inputData,
+                includeMonoFloat: samplesHandler != nil
+            ) else {
+                return
             }
+            levelHandler(chunk.level)
+            if let samplesHandler, let mono = chunk.monoFloat {
+                samplesHandler(mono)
+            }
+            guard lock.withLock({ self.running }) else { return }
+            writer.enqueue(chunk.pcm16, frameCount: chunk.frames)
         } catch {
-            record(error: error)
+            writer.recordExternalError(error)
         }
-    }
-
-    private static func monoFloatSamples(
-        from interleaved: [Int16],
-        frames: Int,
-        channels: Int
-    ) -> [Float] {
-        guard frames > 0, channels > 0 else { return [] }
-        var mono = [Float](repeating: 0, count: frames)
-        if channels == 1 {
-            for index in 0..<frames {
-                mono[index] = Float(interleaved[index]) / 32_768
-            }
-        } else {
-            for index in 0..<frames {
-                let left = Float(interleaved[index * channels]) / 32_768
-                let right = Float(interleaved[index * channels + 1]) / 32_768
-                mono[index] = (left + right) * 0.5
-            }
-        }
-        return mono
     }
 
     private func setFirstHostTimeIfNeeded(_ hostTime: UInt64) {
@@ -460,20 +367,266 @@ final class SystemAudioCapture: AudioCapturing, @unchecked Sendable {
         }
         lock.unlock()
     }
+}
 
-    private func record(error: Error) {
-        lock.lock()
-        if lastError == nil {
-            lastError = error
+struct ProcessedAudioChunk {
+    let pcm16: [Int16]
+    let frames: Int
+    let level: Float
+    let monoFloat: [Float]?
+}
+
+/// Converts Core Audio tap buffers (Float32 or Int16, interleaved or non-interleaved,
+/// 1 or 2 channels, any supported PCM sample rate) into 48 kHz interleaved Int16 PCM
+/// plus optional unquantized 48 kHz mono Float32 samples for live captions.
+final class SystemAudioSampleProcessor {
+    let inputFormat: AudioStreamBasicDescription
+    let targetSampleRate: Double
+    let channelCount: Int
+
+    private let isFloat: Bool
+    private let nonInterleaved: Bool
+    private let bytesPerSample: Int
+    private let floatInputFormat: AVAudioFormat?
+    private let targetFloatFormat: AVAudioFormat?
+    private let converter: AVAudioConverter?
+
+    init(
+        inputFormat: AudioStreamBasicDescription,
+        targetSampleRate: Double = 48_000
+    ) throws {
+        guard inputFormat.mFormatID == kAudioFormatLinearPCM else {
+            throw AudioCaptureError.unsupportedTapFormat(Self.describe(inputFormat))
         }
-        lock.unlock()
-        Log.error(.capture, "system audio capture error: \(error.localizedDescription)")
+        guard inputFormat.mSampleRate >= 8_000, inputFormat.mSampleRate <= 384_000 else {
+            throw AudioCaptureError.unsupportedTapFormat(Self.describe(inputFormat))
+        }
+        let channels = Int(inputFormat.mChannelsPerFrame)
+        guard channels == 1 || channels == 2 else {
+            throw AudioCaptureError.unsupportedTapFormat(Self.describe(inputFormat))
+        }
+        let bits = Int(inputFormat.mBitsPerChannel)
+        let isFloat = (inputFormat.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        guard (isFloat && bits == 32) || (!isFloat && bits == 16) else {
+            throw AudioCaptureError.unsupportedTapFormat(Self.describe(inputFormat))
+        }
+
+        self.inputFormat = inputFormat
+        self.targetSampleRate = targetSampleRate
+        self.channelCount = channels
+        self.isFloat = isFloat
+        self.nonInterleaved = (inputFormat.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        self.bytesPerSample = bits / 8
+
+        if abs(inputFormat.mSampleRate - targetSampleRate) > 0.5 {
+            guard
+                let srcFloat = AVAudioFormat(
+                    commonFormat: .pcmFormatFloat32,
+                    sampleRate: inputFormat.mSampleRate,
+                    channels: AVAudioChannelCount(channels),
+                    interleaved: false
+                ),
+                let dstFloat = AVAudioFormat(
+                    commonFormat: .pcmFormatFloat32,
+                    sampleRate: targetSampleRate,
+                    channels: AVAudioChannelCount(channels),
+                    interleaved: false
+                ),
+                let converter = AVAudioConverter(from: srcFloat, to: dstFloat)
+            else {
+                throw AudioCaptureError.converterUnavailable
+            }
+            self.floatInputFormat = srcFloat
+            self.targetFloatFormat = dstFloat
+            self.converter = converter
+        } else {
+            self.floatInputFormat = nil
+            self.targetFloatFormat = nil
+            self.converter = nil
+        }
     }
 
-    private static func int16(_ sample: Float) -> Int16 {
-        guard sample.isFinite else { return 0 }
-        let clamped = max(-1, min(1, sample))
-        return Int16((clamped * 32_767).rounded())
+    func process(
+        _ inputData: UnsafePointer<AudioBufferList>,
+        includeMonoFloat: Bool
+    ) throws -> ProcessedAudioChunk? {
+        let buffers = UnsafeMutableAudioBufferListPointer(
+            UnsafeMutablePointer(mutating: inputData)
+        )
+        guard !buffers.isEmpty, bytesPerSample > 0 else { return nil }
+
+        let inputFrames: Int
+        if nonInterleaved {
+            inputFrames = Int(buffers[0].mDataByteSize) / bytesPerSample
+        } else {
+            inputFrames = Int(buffers[0].mDataByteSize) / (bytesPerSample * channelCount)
+        }
+        guard inputFrames > 0 else { return nil }
+
+        // Extract into clean zero-initialized non-interleaved Float32 planes so short
+        // channels stay zeroed and float samples never suffer Int16 round-trip loss.
+        var planes = (0..<channelCount).map { _ in [Float](repeating: 0, count: inputFrames) }
+        if isFloat {
+            if nonInterleaved {
+                for ch in 0..<channelCount {
+                    guard ch < buffers.count, let data = buffers[ch].mData else { continue }
+                    let samples = data.assumingMemoryBound(to: Float.self)
+                    let count = min(inputFrames, Int(buffers[ch].mDataByteSize) / 4)
+                    for idx in 0..<count {
+                        planes[ch][idx] = samples[idx]
+                    }
+                }
+            } else {
+                guard let data = buffers[0].mData else { return nil }
+                let samples = data.assumingMemoryBound(to: Float.self)
+                for idx in 0..<inputFrames {
+                    for ch in 0..<channelCount {
+                        planes[ch][idx] = samples[idx * channelCount + ch]
+                    }
+                }
+            }
+        } else if nonInterleaved {
+            for ch in 0..<channelCount {
+                guard ch < buffers.count, let data = buffers[ch].mData else { continue }
+                let samples = data.assumingMemoryBound(to: Int16.self)
+                let count = min(inputFrames, Int(buffers[ch].mDataByteSize) / 2)
+                for idx in 0..<count {
+                    planes[ch][idx] = Float(samples[idx]) / 32_768
+                }
+            }
+        } else {
+            guard let data = buffers[0].mData else { return nil }
+            let samples = data.assumingMemoryBound(to: Int16.self)
+            for idx in 0..<inputFrames {
+                for ch in 0..<channelCount {
+                    planes[ch][idx] = Float(samples[idx * channelCount + ch]) / 32_768
+                }
+            }
+        }
+
+        let outputPlanes: [[Float]]
+        let outputFrames: Int
+        if let converter, let srcFormat = floatInputFormat, let dstFormat = targetFloatFormat {
+            let resampled = try resample(
+                planes: planes,
+                inputFrames: inputFrames,
+                converter: converter,
+                sourceFormat: srcFormat,
+                targetFormat: dstFormat
+            )
+            outputPlanes = resampled.planes
+            outputFrames = resampled.frames
+        } else {
+            outputPlanes = planes
+            outputFrames = inputFrames
+        }
+
+        guard outputFrames > 0 else { return nil }
+
+        let sampleCount = outputFrames * channelCount
+        var pcm = [Int16](repeating: 0, count: sampleCount)
+        var sumSquares: Double = 0
+        for idx in 0..<outputFrames {
+            for ch in 0..<channelCount {
+                let sample = outputPlanes[ch][idx]
+                let clamped = sample.isFinite ? max(-1, min(1, sample)) : 0
+                sumSquares += Double(clamped) * Double(clamped)
+                pcm[idx * channelCount + ch] = Int16((clamped * 32_767).rounded())
+            }
+        }
+        let rms = Float((sumSquares / Double(sampleCount)).squareRoot())
+        let level = AudioLevels.normalized(rms: rms)
+
+        let mono: [Float]?
+        if includeMonoFloat {
+            if channelCount == 1 {
+                mono = outputPlanes[0]
+            } else {
+                var mixed = [Float](repeating: 0, count: outputFrames)
+                let left = outputPlanes[0]
+                let right = outputPlanes[1]
+                for idx in 0..<outputFrames {
+                    mixed[idx] = (left[idx] + right[idx]) * 0.5
+                }
+                mono = mixed
+            }
+        } else {
+            mono = nil
+        }
+
+        return ProcessedAudioChunk(
+            pcm16: pcm,
+            frames: outputFrames,
+            level: level,
+            monoFloat: mono
+        )
+    }
+
+    private func resample(
+        planes: [[Float]],
+        inputFrames: Int,
+        converter: AVAudioConverter,
+        sourceFormat: AVAudioFormat,
+        targetFormat: AVAudioFormat
+    ) throws -> (planes: [[Float]], frames: Int) {
+        guard let sourceBuffer = AVAudioPCMBuffer(
+            pcmFormat: sourceFormat,
+            frameCapacity: AVAudioFrameCount(inputFrames)
+        ), let srcData = sourceBuffer.floatChannelData else {
+            throw AudioCaptureError.converterUnavailable
+        }
+        sourceBuffer.frameLength = AVAudioFrameCount(inputFrames)
+        for ch in 0..<channelCount {
+            planes[ch].withUnsafeBufferPointer { ptr in
+                if let base = ptr.baseAddress {
+                    srcData[ch].update(from: base, count: inputFrames)
+                }
+            }
+        }
+
+        let ratio = targetSampleRate / inputFormat.mSampleRate
+        let capacity = AVAudioFrameCount(max(1_024, Int(ceil(Double(inputFrames) * ratio)) + 64))
+        var result = (0..<channelCount).map { _ in [Float]() }
+        var totalFrames = 0
+        var supplied = false
+
+        while true {
+            guard let targetBuffer = AVAudioPCMBuffer(
+                pcmFormat: targetFormat,
+                frameCapacity: capacity
+            ) else {
+                throw AudioCaptureError.converterUnavailable
+            }
+
+            var conversionError: NSError?
+            let status = converter.convert(to: targetBuffer, error: &conversionError) { _, outStatus in
+                if supplied {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                supplied = true
+                outStatus.pointee = .haveData
+                return sourceBuffer
+            }
+
+            if status == .error || conversionError != nil {
+                throw AudioCaptureError.captureFailed(
+                    conversionError?.localizedDescription ?? "system audio resampling failed"
+                )
+            }
+
+            let frames = Int(targetBuffer.frameLength)
+            if frames > 0, let dstData = targetBuffer.floatChannelData {
+                for ch in 0..<channelCount {
+                    result[ch].append(contentsOf: UnsafeBufferPointer(start: dstData[ch], count: frames))
+                }
+                totalFrames += frames
+            }
+            if status != .haveData || frames == 0 {
+                break
+            }
+        }
+        return (result, totalFrames)
     }
 
     private static func describe(_ format: AudioStreamBasicDescription) -> String {

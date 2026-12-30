@@ -33,47 +33,61 @@ struct LLMCheckCommand: AsyncParsableCommand {
         Logging.bootstrap(paths: config.paths)
 
         let client = LLMClient(config: config.llm)
-        var health = await client.health()
-        var controller: LLMServerController?
-        var startedByCLI = false
-        defer { controller?.stop() }
-
-        if case .down = health, start {
-            let server = LLMServerController()
-            controller = server
-            do {
-                try server.start(config: config.llm, logsDirectory: config.paths.logs)
-                startedByCLI = true
-                health = await server.waitForHealth(config: config.llm, timeout: 120)
-            } catch {
-                let message = "Could not start llm: \(error.localizedDescription)"
-                try emit(
-                    LLMCheckReport(
+        let sessionManager = LLMSessionManager()
+        let report: LLMCheckReport
+        do {
+            report = try await sessionManager.withSession(
+                config: config.llm,
+                logsDirectory: config.paths.logs,
+                autoStart: start,
+                startupTimeout: 120
+            ) { session in
+                guard case .up(let models) = session.health else {
+                    let reason = session.health.reason ?? "not reachable"
+                    let message = "LLM server is not reachable at "
+                        + "\(config.llm.modelsURL.absoluteString): \(reason)"
+                    return LLMCheckReport(
                         url: config.llm.modelsURL.absoluteString,
                         running: false,
                         models: [],
-                        startedByCLI: startedByCLI,
+                        startedByCLI: session.startedTemporarily,
                         response: nil,
                         elapsedSeconds: nil,
                         completionTokens: nil,
                         tokensPerSecond: nil,
                         error: message
                     )
-                )
-                throw ExitCode.failure
-            }
-        }
+                }
 
-        guard case .up(let models) = health else {
-            let reason = health.reason ?? "not reachable"
-            let message = "LLM server is not reachable at "
-                + "\(config.llm.modelsURL.absoluteString): \(reason)"
+                var chatResult: LLMChatResult?
+                var chatError: String?
+                if let prompt {
+                    do {
+                        chatResult = try await client.chat(prompt: prompt)
+                    } catch {
+                        chatError = error.localizedDescription
+                    }
+                }
+                return LLMCheckReport(
+                    url: config.llm.modelsURL.absoluteString,
+                    running: true,
+                    models: models,
+                    startedByCLI: session.startedTemporarily,
+                    response: chatResult?.text,
+                    elapsedSeconds: chatResult?.elapsedSeconds,
+                    completionTokens: chatResult?.completionTokens,
+                    tokensPerSecond: chatResult?.tokensPerSecond,
+                    error: chatError
+                )
+            }
+        } catch {
+            let message = "Could not start llm: \(error.localizedDescription)"
             try emit(
                 LLMCheckReport(
                     url: config.llm.modelsURL.absoluteString,
                     running: false,
                     models: [],
-                    startedByCLI: startedByCLI,
+                    startedByCLI: false,
                     response: nil,
                     elapsedSeconds: nil,
                     completionTokens: nil,
@@ -81,44 +95,24 @@ struct LLMCheckCommand: AsyncParsableCommand {
                     error: message
                 )
             )
+            throw ExitCode.failure
+        }
+
+        try emit(report)
+        if !report.running {
             if !json {
                 print("Start it in another terminal:")
                 print("  \(config.llm.launchCommand)")
             }
             throw ExitCode.failure
         }
-
-        var chatResult: LLMChatResult?
-        var chatError: String?
-        if let prompt {
-            do {
-                chatResult = try await client.chat(prompt: prompt)
-            } catch {
-                chatError = error.localizedDescription
-            }
-        }
-
-        let report = LLMCheckReport(
-            url: config.llm.modelsURL.absoluteString,
-            running: true,
-            models: models,
-            startedByCLI: startedByCLI,
-            response: chatResult?.text,
-            elapsedSeconds: chatResult?.elapsedSeconds,
-            completionTokens: chatResult?.completionTokens,
-            tokensPerSecond: chatResult?.tokensPerSecond,
-            error: chatError
-        )
-        try emit(report)
-
-        if chatResult != nil {
+        if let elapsed = report.elapsedSeconds {
             Log.info(
                 .llm,
-                "llm check prompt completed in "
-                    + "\(String(format: "%.2f", chatResult?.elapsedSeconds ?? 0))s"
+                "llm check prompt completed in \(String(format: "%.2f", elapsed))s"
             )
         }
-        if chatError != nil {
+        if report.error != nil {
             throw ExitCode.failure
         }
     }

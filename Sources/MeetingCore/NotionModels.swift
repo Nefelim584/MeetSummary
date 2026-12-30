@@ -6,6 +6,8 @@ public struct NotionExportConfig: Sendable {
     public var apiVersion: String
     public var maxBlocksPerRequest: Int
     public var requestDelayNanoseconds: UInt64
+    public var maxRateLimitRetries: Int
+    public var maxRetryAfterSeconds: TimeInterval
     public var baseURL: URL
 
     public init(
@@ -14,6 +16,8 @@ public struct NotionExportConfig: Sendable {
         apiVersion: String = "2022-06-28",
         maxBlocksPerRequest: Int = 100,
         requestDelayNanoseconds: UInt64 = 350_000_000,
+        maxRateLimitRetries: Int = 3,
+        maxRetryAfterSeconds: TimeInterval = 30,
         baseURL: URL = URL(string: "https://api.notion.com/v1")!
     ) {
         self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -21,6 +25,8 @@ public struct NotionExportConfig: Sendable {
         self.apiVersion = apiVersion
         self.maxBlocksPerRequest = min(max(1, maxBlocksPerRequest), 100)
         self.requestDelayNanoseconds = requestDelayNanoseconds
+        self.maxRateLimitRetries = max(0, maxRateLimitRetries)
+        self.maxRetryAfterSeconds = max(0, maxRetryAfterSeconds)
         self.baseURL = baseURL
     }
 
@@ -33,6 +39,7 @@ public enum NotionExportError: Error, LocalizedError, Sendable {
     case notConfigured
     case invalidResponse
     case http(status: Int, message: String)
+    case partialFailure(pageURL: URL, appendedBatches: Int, message: String)
     case encodingFailed(String)
 
     public var errorDescription: String? {
@@ -45,6 +52,9 @@ public enum NotionExportError: Error, LocalizedError, Sendable {
             return message.isEmpty
                 ? "Notion request failed with HTTP \(status)."
                 : "Notion request failed with HTTP \(status): \(message)"
+        case .partialFailure(let pageURL, let appendedBatches, let message):
+            return "Notion page was created at \(pageURL.absoluteString), "
+                + "but appending batch \(appendedBatches + 1) failed: \(message)"
         case .encodingFailed(let message):
             return "Could not build the Notion request: \(message)"
         }
@@ -65,19 +75,70 @@ public struct NotionExportResult: Sendable {
     }
 }
 
+public struct NotionHTTPResponse: Sendable {
+    public var data: Data
+    public var statusCode: Int
+    public var retryAfterSeconds: TimeInterval?
+
+    public init(
+        data: Data,
+        statusCode: Int,
+        retryAfterSeconds: TimeInterval? = nil
+    ) {
+        self.data = data
+        self.statusCode = statusCode
+        self.retryAfterSeconds = retryAfterSeconds
+    }
+}
+
 public protocol NotionTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (data: Data, statusCode: Int)
+    func sendWithHeaders(_ request: URLRequest) async throws -> NotionHTTPResponse
+}
+
+public extension NotionTransport {
+    func sendWithHeaders(_ request: URLRequest) async throws -> NotionHTTPResponse {
+        let (data, status) = try await send(request)
+        return NotionHTTPResponse(data: data, statusCode: status, retryAfterSeconds: nil)
+    }
 }
 
 public struct URLSessionNotionTransport: NotionTransport {
     public init() {}
 
     public func send(_ request: URLRequest) async throws -> (data: Data, statusCode: Int) {
+        let response = try await sendWithHeaders(request)
+        return (response.data, response.statusCode)
+    }
+
+    public func sendWithHeaders(_ request: URLRequest) async throws -> NotionHTTPResponse {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NotionExportError.invalidResponse
         }
-        return (data, http.statusCode)
+        let retryAfter = Self.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+        return NotionHTTPResponse(
+            data: data,
+            statusCode: http.statusCode,
+            retryAfterSeconds: retryAfter
+        )
+    }
+
+    static func parseRetryAfter(_ header: String?) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let seconds = TimeInterval(raw), seconds.isFinite {
+            return max(0, seconds)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = formatter.date(from: raw) {
+            return max(0, date.timeIntervalSinceNow)
+        }
+        return nil
     }
 }
 
@@ -120,24 +181,18 @@ struct NotionBlock: Encodable, Equatable {
     let object = "block"
     let type: String
     var paragraph: NotionTextBlock?
-    var heading1: NotionTextBlock?
     var heading2: NotionTextBlock?
-    var heading3: NotionTextBlock?
     var bulletedListItem: NotionTextBlock?
     var toDo: NotionToDoBlock?
-    var quote: NotionTextBlock?
     var divider: NotionEmptyBlock?
 
     enum CodingKeys: String, CodingKey {
         case object
         case type
         case paragraph
-        case heading1 = "heading_1"
         case heading2 = "heading_2"
-        case heading3 = "heading_3"
         case bulletedListItem = "bulleted_list_item"
         case toDo = "to_do"
-        case quote
         case divider
     }
 
@@ -172,13 +227,6 @@ struct NotionBlock: Encodable, Equatable {
         )
     }
 
-    static func quote(_ text: String) -> NotionBlock {
-        NotionBlock(
-            type: "quote",
-            quote: NotionTextBlock(richText: [NotionRichText(text)])
-        )
-    }
-
     static var divider: NotionBlock {
         NotionBlock(type: "divider", divider: NotionEmptyBlock())
     }
@@ -193,7 +241,8 @@ struct NotionTitleProperty: Encodable {
     let title: [Item]
 
     init(_ text: String) {
-        self.title = [Item(text: NotionRichText.Text(content: text))]
+        let truncated = NotionBlockBuilder.truncateTitle(text)
+        self.title = [Item(text: NotionRichText.Text(content: truncated))]
     }
 }
 
@@ -229,6 +278,13 @@ struct NotionErrorResponse: Decodable {
 
 enum NotionBlockBuilder {
     static let richTextLimit = 1_900
+    static let titleLimit = 2_000
+
+    static func truncateTitle(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > titleLimit else { return trimmed }
+        return String(trimmed.prefix(titleLimit))
+    }
 
     static func blocks(
         meeting: MeetingMetadata,
@@ -264,7 +320,7 @@ enum NotionBlockBuilder {
                     if let timestamp = item.timestamp, !timestamp.isEmpty {
                         text += " — \(timestamp)"
                     }
-                    blocks.append(.toDo(text))
+                    blocks.append(contentsOf: split(text).map { .toDo($0) })
                 }
             }
 
@@ -286,7 +342,7 @@ enum NotionBlockBuilder {
                     ?? (entry.track == .mic ? "me" : "them")
                 let speaker = speakers?.speaker(speakerID)?.displayName
                     ?? SpeakerStore.defaultDisplayName(for: speakerID)
-                let stamp = timeString(entry.segment.startTime)
+                let stamp = Format.timestamp(entry.segment.startTime)
                 let text = "[\(stamp)] \(speaker): \(entry.segment.text)"
                 blocks.append(contentsOf: split(text).map { .paragraph($0) })
             }
@@ -307,14 +363,20 @@ enum NotionBlockBuilder {
         while remaining.count > richTextLimit {
             let limitIndex = remaining.index(remaining.startIndex, offsetBy: richTextLimit)
             let prefix = remaining[..<limitIndex]
-            let splitIndex = prefix.lastIndex(where: { $0 == " " || $0 == "\n" })
-                ?? limitIndex
-            let chunk = String(remaining[..<splitIndex])
-            if !chunk.isEmpty {
-                chunks.append(chunk)
+            if let whitespaceIndex = prefix.lastIndex(where: { $0 == " " || $0 == "\n" }),
+               whitespaceIndex > remaining.startIndex {
+                let chunk = String(remaining[..<whitespaceIndex])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !chunk.isEmpty {
+                    chunks.append(chunk)
+                }
+                remaining = String(remaining[remaining.index(after: whitespaceIndex)...])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                // Hard split at `limitIndex`: keep the character at `limitIndex` for the next chunk.
+                chunks.append(String(prefix))
+                remaining = String(remaining[limitIndex...])
             }
-            remaining = String(remaining[remaining.index(after: splitIndex)...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if !remaining.isEmpty {
             chunks.append(remaining)
@@ -322,13 +384,4 @@ enum NotionBlockBuilder {
         return chunks.isEmpty ? [""] : chunks
     }
 
-    private static func timeString(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        return String(
-            format: "%02d:%02d:%02d",
-            total / 3_600,
-            (total % 3_600) / 60,
-            total % 60
-        )
-    }
 }

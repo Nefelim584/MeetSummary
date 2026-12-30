@@ -22,4 +22,30 @@ public enum Format {
     public static func seconds(_ value: Double) -> String {
         String(format: "%.1fs", value)
     }
+
+    /// Formats a timeline position as `HH:MM:SS` (floored, clamped to `>= 0`).
+    public static func timestamp(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        return String(format: "%02d:%02d:%02d", total / 3_600, (total % 3_600) / 60, total % 60)
+    }
+
+    /// Formats a meeting or track duration as `MM:SS`, expanding to `HH:MM:SS` at or above 1 hour
+    /// (rounded to the nearest second, clamped to `>= 0`).
+    public static func duration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        if total >= 3_600 {
+            return String(format: "%02d:%02d:%02d", total / 3_600, (total % 3_600) / 60, total % 60)
+        }
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    /// Formats an elapsed timer or live caption offset as `MM:SS`, expanding to `HH:MM:SS`
+    /// at or above 1 hour (floored, clamped to `>= 0`).
+    public static func elapsed(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        if total >= 3_600 {
+            return String(format: "%02d:%02d:%02d", total / 3_600, (total % 3_600) / 60, total % 60)
+        }
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
 }

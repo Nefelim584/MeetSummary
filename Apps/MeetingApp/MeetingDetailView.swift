@@ -1,4 +1,5 @@
 import AppKit
+import MeetingAppCore
 import MeetingCore
 import SwiftUI
 
@@ -42,7 +43,10 @@ struct MeetingDetailView: View {
             case .overview:
                 overview
             case .transcript:
-                TranscriptView(detail: detail, app: app)
+                TranscriptView(
+                    detail: detail,
+                    onSpeakersChanged: { app.refreshAfterMutation() }
+                )
             case .summary:
                 SummaryView(detail: detail, app: app)
             }
@@ -79,7 +83,7 @@ struct MeetingDetailView: View {
                 }
                 Text(
                     meeting.createdAt.formatted(date: .complete, time: .shortened)
-                        + " · " + MeetingMarkdown.durationString(meeting.durationSeconds)
+                        + " · " + Format.duration(meeting.durationSeconds)
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -129,14 +133,7 @@ struct MeetingDetailView: View {
     }
 
     private var statusColor: Color {
-        switch meeting.processingStatus {
-        case "exported": return AppTheme.mint
-        case "summarized": return AppTheme.cyan
-        case "diarized": return AppTheme.indigo
-        case "transcribed": return AppTheme.violet
-        case "failed": return AppTheme.coral
-        default: return .secondary
-        }
+        AppTheme.statusColor(for: meeting.processingStatus)
     }
 
     private var processingBanner: some View {
@@ -232,7 +229,7 @@ struct MeetingDetailView: View {
 
 struct TranscriptView: View {
     @Bindable var detail: MeetingDetailModel
-    @Bindable var app: AppModel
+    let onSpeakersChanged: () -> Void
     @State private var playback = AudioPlaybackModel()
 
     var body: some View {
@@ -253,7 +250,11 @@ struct TranscriptView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(registry.speakers) { speaker in
-                            SpeakerRenameRow(speaker: speaker, detail: detail)
+                            SpeakerRenameRow(
+                                speaker: speaker,
+                                detail: detail,
+                                onRenamed: onSpeakersChanged
+                            )
                         }
                     }
                     .padding(.horizontal)
@@ -281,7 +282,11 @@ struct TranscriptView: View {
                                 detail: detail,
                                 onPlay: {
                                     guard let metadata = detail.metadata else { return }
-                                    playback.play(meeting: metadata, at: entry.segment.startTime)
+                                    playback.play(
+                                        meeting: metadata,
+                                        track: entry.track,
+                                        at: entry.segment.startTime
+                                    )
                                 }
                             )
                         }
@@ -297,6 +302,7 @@ struct TranscriptView: View {
                     .padding(.bottom, 6)
             }
         }
+        .onDisappear { playback.stop() }
     }
 }
 
@@ -323,11 +329,11 @@ private struct TranscriptRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Button(action: onPlay) {
-                Text(MeetingMarkdown.timestamp(segment.startTime))
+                Text(Format.timestamp(segment.startTime))
                     .font(.caption.monospacedDigit())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Play from \(MeetingMarkdown.timestamp(segment.startTime))")
+            .accessibilityLabel("Play from \(Format.timestamp(segment.startTime))")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -360,12 +366,18 @@ private struct TranscriptRow: View {
 private struct SpeakerRenameRow: View {
     let speaker: SpeakerInfo
     let detail: MeetingDetailModel
+    let onRenamed: () -> Void
     @State private var name: String
     @State private var isEditing = false
 
-    init(speaker: SpeakerInfo, detail: MeetingDetailModel) {
+    init(
+        speaker: SpeakerInfo,
+        detail: MeetingDetailModel,
+        onRenamed: @escaping () -> Void
+    ) {
         self.speaker = speaker
         self.detail = detail
+        self.onRenamed = onRenamed
         _name = State(initialValue: speaker.displayName)
     }
 
@@ -378,19 +390,9 @@ private struct SpeakerRenameRow: View {
                 TextField("Speaker name", text: $name)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
-                    .onSubmit {
-                        Task {
-                            await detail.saveSpeakerName(speakerID: speaker.id, name: name)
-                            isEditing = false
-                        }
-                    }
-                Button("Save") {
-                    Task {
-                        await detail.saveSpeakerName(speakerID: speaker.id, name: name)
-                        isEditing = false
-                    }
-                }
-                .buttonStyle(.borderless)
+                    .onSubmit { commitRename() }
+                Button("Save") { commitRename() }
+                    .buttonStyle(.borderless)
             } else {
                 Button(name) { isEditing = true }
                     .buttonStyle(.borderless)
@@ -399,5 +401,20 @@ private struct SpeakerRenameRow: View {
         }
         .font(.caption)
         .accessibilityLabel("Speaker \(speaker.id), \(name)")
+        .onChange(of: speaker.displayName) { _, newValue in
+            if !isEditing {
+                name = newValue
+            }
+        }
+    }
+
+    private func commitRename() {
+        let candidate = name
+        Task {
+            if await detail.saveSpeakerName(speakerID: speaker.id, name: candidate) {
+                onRenamed()
+            }
+            isEditing = false
+        }
     }
 }

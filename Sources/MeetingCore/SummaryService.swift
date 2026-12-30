@@ -26,6 +26,38 @@ public struct SummaryOptions: Sendable, Equatable {
         self.timeout = timeout
         self.maxEvidenceTokens = maxEvidenceTokens
     }
+
+    /// Scales chunk, evidence, and completion token budgets from the configured
+    /// LLM context window so reduced context sizes never guarantee overflow.
+    /// At the default 16,384 context size this matches the tuned default budgets.
+    public static func forContextSize(
+        _ contextSize: Int,
+        overlapTurns: Int = 1,
+        temperature: Double = 0.15,
+        timeout: TimeInterval = 900
+    ) -> SummaryOptions {
+        let ctx = max(2_048, contextSize)
+        let maxFinalTokens = min(3_072, max(512, (ctx * 3) / 16))
+        let maxMapTokens = min(768, max(256, ctx / 16))
+        let promptOverhead = min(512, ctx / 5)
+        let maxInputBudget = max(512, (ctx * 4) / 5 - maxFinalTokens - promptOverhead)
+
+        let scaledEvidence = (ctx * 7_000) / 16_384
+        let maxEvidenceTokens = min(maxInputBudget, max(512, scaledEvidence))
+
+        let scaledChunk = (ctx * 6_000) / 16_384
+        let targetChunkTokens = min(maxEvidenceTokens, max(512, scaledChunk))
+
+        return SummaryOptions(
+            targetChunkTokens: targetChunkTokens,
+            overlapTurns: overlapTurns,
+            maxMapTokens: maxMapTokens,
+            maxFinalTokens: maxFinalTokens,
+            temperature: temperature,
+            timeout: timeout,
+            maxEvidenceTokens: maxEvidenceTokens
+        )
+    }
 }
 
 public enum SummaryServiceError: Error, LocalizedError, Sendable {
@@ -68,13 +100,14 @@ public struct SummaryService: Sendable {
         meeting: MeetingMetadata,
         transcript: Transcript,
         speakers: SpeakerRegistry?,
-        options: SummaryOptions = SummaryOptions()
+        options: SummaryOptions? = nil
     ) -> SummaryPlan {
-        SummaryTranscript.plan(
+        let resolved = options ?? SummaryOptions.forContextSize(client.config.contextSize)
+        return SummaryTranscript.plan(
             transcript: transcript,
             speakers: speakers,
-            targetChunkTokens: options.targetChunkTokens,
-            overlapTurns: options.overlapTurns
+            targetChunkTokens: resolved.targetChunkTokens,
+            overlapTurns: resolved.overlapTurns
         )
     }
 
@@ -82,15 +115,16 @@ public struct SummaryService: Sendable {
         meeting: MeetingMetadata,
         transcript: Transcript,
         speakers: SpeakerRegistry?,
-        options: SummaryOptions = SummaryOptions(),
+        options: SummaryOptions? = nil,
         progress: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> SummaryRunResult {
         try Task.checkCancellation()
+        let resolved = options ?? SummaryOptions.forContextSize(client.config.contextSize)
         let plan = plan(
             meeting: meeting,
             transcript: transcript,
             speakers: speakers,
-            options: options
+            options: resolved
         )
         guard !plan.turns.isEmpty else {
             throw SummaryServiceError.emptyTranscript
@@ -116,9 +150,9 @@ public struct SummaryService: Sendable {
                             totalChunks: plan.chunks.count
                         ),
                     ],
-                    maxTokens: options.maxMapTokens,
-                    temperature: options.temperature,
-                    timeout: options.timeout
+                    maxTokens: resolved.maxMapTokens,
+                    temperature: resolved.temperature,
+                    timeout: resolved.timeout
                 )
                 usage.requests += 1
                 usage.completionTokens += result.completionTokens ?? 0
@@ -126,10 +160,7 @@ public struct SummaryService: Sendable {
             }
         }
 
-        let participants = SummaryTranscript.turns(
-            transcript: transcript,
-            speakers: speakers
-        ).map(\.speaker).reduce(into: [String]()) { result, name in
+        let participants = plan.turns.map(\.speaker).reduce(into: [String]()) { result, name in
             if !result.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
                 result.append(name)
             }
@@ -144,7 +175,7 @@ public struct SummaryService: Sendable {
         for attempt in 0..<2 {
             try Task.checkCancellation()
             progress(attempt == 0 ? "Writing final notes…" : "Repairing invalid summary JSON…")
-            let evidence = capEvidence(mapNotes, tokens: options.maxEvidenceTokens)
+            let evidence = capEvidence(mapNotes, tokens: resolved.maxEvidenceTokens)
             let prompt = SummaryPromptBuilder.finalPrompt(
                 meeting: meeting,
                 participants: participants,
@@ -152,18 +183,14 @@ public struct SummaryService: Sendable {
                 singleChunk: singleChunk,
                 validationErrors: validationErrors
             )
-            let result: LLMChatResult
-            do {
-                result = try await client.chat(
-                    messages: [SummaryPromptBuilder.systemMessage(), prompt],
-                    maxTokens: options.maxFinalTokens,
-                    temperature: options.temperature,
-                    timeout: options.timeout
-                )
-            } catch {
-                fallbackErrors = [error.localizedDescription]
-                break
-            }
+            // Propagate transport, HTTP, timeout, and cancellation errors directly;
+            // fallback is reserved for unparseable/unrepairable model JSON only.
+            let result = try await client.chat(
+                messages: [SummaryPromptBuilder.systemMessage(), prompt],
+                maxTokens: resolved.maxFinalTokens,
+                temperature: resolved.temperature,
+                timeout: resolved.timeout
+            )
             usage.requests += 1
             usage.completionTokens += result.completionTokens ?? 0
 
@@ -240,18 +267,22 @@ public struct SummaryService: Sendable {
 
     private func capEvidence(_ notes: [String], tokens: Int) -> [String] {
         guard !notes.isEmpty else { return [] }
-        let characterLimit = max(1, tokens * 4)
+        let limit = max(1, tokens)
         var result: [String] = []
         var used = 0
         for note in notes {
-            if used >= characterLimit { break }
-            let remaining = characterLimit - used
-            if note.count <= remaining {
+            if used >= limit { break }
+            let noteTokens = SummaryTranscript.estimateTokens(note)
+            if used + noteTokens <= limit {
                 result.append(note)
-                used += note.count
+                used += noteTokens
             } else {
-                result.append(String(note.prefix(remaining)) + "…")
-                used = characterLimit
+                let remaining = limit - used
+                let truncated = SummaryTranscript.prefix(note, maxTokens: remaining)
+                if !truncated.isEmpty {
+                    result.append(truncated + "…")
+                }
+                used = limit
             }
         }
         return result

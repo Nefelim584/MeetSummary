@@ -5,7 +5,7 @@ import MeetingCore
 struct RecordingsCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "recordings",
-        abstract: "Inspect local recordings.",
+        abstract: "Inspect raw recording directories on disk (debug; use list/show for the library).",
         subcommands: [
             RecordingsListCommand.self,
             RecordingsShowCommand.self,
@@ -50,7 +50,7 @@ struct RecordingsListCommand: ParsableCommand {
             print(
                 meeting.id.uuidString.padded(36) + "  "
                     + dateFormatter.string(from: meeting.createdAt).padded(16) + "  "
-                    + durationString(meeting.durationSeconds).padded(8) + "  "
+                    + Format.duration(meeting.durationSeconds).padded(8) + "  "
                     + meeting.status.rawValue.padded(10) + "  "
                     + title
             )
@@ -92,31 +92,24 @@ struct RecordingsShowCommand: ParsableCommand {
         print("Created:   \(dateFormatter.string(from: meeting.createdAt))")
         print("Updated:   \(dateFormatter.string(from: meeting.updatedAt))")
         print("Status:    \(meeting.status.rawValue)")
-        print("Duration:  \(durationString(meeting.durationSeconds))")
-        print("Directory: \(meeting.directory)")
+        let meetingDirectory = meeting.resolvedDirectory(in: config.paths.recordings)
+        print("Duration:  \(Format.duration(meeting.durationSeconds))")
+        print("Directory: \(meetingDirectory.path)")
         if let error = meeting.error {
             print("Error:     \(error)")
         }
         print("Tracks:")
         for track in meeting.tracks {
-            let size = fileSize(
-                URL(fileURLWithPath: meeting.directory)
-                    .appendingPathComponent(track.fileName)
-            )
+            let size = fileSize(meetingDirectory.appendingPathComponent(track.fileName))
             print(
                 "  \(track.kind.displayName) (\(track.fileName)): "
                     + "\(Int(track.sampleRate)) Hz, \(track.channelCount) ch, "
-                    + "\(durationString(track.durationSeconds)), "
+                    + "\(Format.duration(track.durationSeconds)), "
                     + String(format: "offset +%.3f s", track.startOffsetSeconds)
                     + ", \(size)"
             )
         }
     }
-}
-
-private func durationString(_ seconds: Double) -> String {
-    let total = max(0, Int(seconds.rounded()))
-    return String(format: "%02d:%02d", total / 60, total % 60)
 }
 
 private func fileSize(_ url: URL) -> String {
@@ -127,13 +120,4 @@ private func fileSize(_ url: URL) -> String {
         return "missing"
     }
     return Format.bytes(size)
-}
-
-private extension String {
-    func padded(_ length: Int) -> String {
-        if count >= length {
-            return self
-        }
-        return self + String(repeating: " ", count: length - count)
-    }
 }

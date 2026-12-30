@@ -1,4 +1,5 @@
 import AppKit
+import MeetingAppCore
 import MeetingCore
 import SwiftUI
 
@@ -9,11 +10,10 @@ struct MenuBarView: View {
     var body: some View {
         Button(app.recording.isRecording ? "Stop Recording" : "Start Recording") {
             if app.recording.isRecording {
-                app.recording.stop()
                 Task {
-                    try? await Task.sleep(for: .seconds(1))
+                    await app.recording.stopAndWait()
                     app.reloadMeetings()
-                    if let id = app.recording.lastMeeting?.id {
+                    if let id = app.recording.consumeFinishedMeetingID() ?? app.recording.lastMeeting?.id {
                         app.selectedMeetingID = id
                     }
                 }
@@ -23,7 +23,7 @@ struct MenuBarView: View {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
-        .keyboardShortcut("r", modifiers: [.command])
+        .keyboardShortcut("r", modifiers: [.command, .shift])
 
         Divider()
         Button("Live Captions") {

@@ -217,7 +217,7 @@ public struct SummaryTurn: Sendable, Equatable {
     }
 
     public var line: String {
-        "[\(SummaryTranscript.timestamp(startTime))] \(speaker): \(text)"
+        "[\(Format.timestamp(startTime))] \(speaker): \(text)"
     }
 }
 
@@ -252,13 +252,32 @@ public struct SummaryPlan: Sendable, Equatable {
 public enum SummaryTranscript {
     public static let maxTurnCharacters = 1_800
 
-    public static func timestamp(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
+    /// Estimates BPE token count from UTF-8 byte length (~4 chars/token for ASCII,
+    /// ~2 chars/token for Cyrillic and other 2-byte scripts, ~1.33 chars/token for CJK).
+    public static func estimateTokens(_ text: String) -> Int {
+        guard !text.isEmpty else { return 0 }
+        return max(1, (text.utf8.count + 3) / 4)
     }
 
-    public static func estimateTokens(_ text: String) -> Int {
-        max(1, (text.count + 3) / 4)
+    /// Returns the longest grapheme-aligned prefix whose estimated token count
+    /// does not exceed `maxTokens`.
+    public static func prefix(_ text: String, maxTokens: Int) -> String {
+        guard maxTokens > 0, !text.isEmpty else { return "" }
+        let byteLimit = maxTokens * 4
+        if text.utf8.count <= byteLimit {
+            return text
+        }
+        var usedBytes = 0
+        var endIndex = text.startIndex
+        for index in text.indices {
+            let charBytes = text[index].utf8.count
+            if usedBytes + charBytes > byteLimit {
+                break
+            }
+            usedBytes += charBytes
+            endIndex = text.index(after: index)
+        }
+        return String(text[..<endIndex])
     }
 
     public static func turns(
@@ -316,6 +335,10 @@ public enum SummaryTranscript {
                 appendChunk()
                 current = Array(current.suffix(overlap))
                 currentTokens = current.reduce(0) { $0 + estimateTokens($1.line) }
+                if !current.isEmpty && currentTokens + turnTokens > target {
+                    current = []
+                    currentTokens = 0
+                }
             }
             current.append(turn)
             currentTokens += turnTokens
@@ -367,39 +390,111 @@ public enum SummaryJSON {
         actionItems: [SummaryActionItem],
         openQuestions: [String]
     ) {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let fenceStart = text.range(of: "```") {
-            text.removeSubrange(fenceStart)
-            if let fenceEnd = text.range(of: "```") {
-                text.removeSubrange(fenceEnd.lowerBound..<text.endIndex)
-            }
-        }
-        guard
-            let first = text.firstIndex(of: "{"),
-            let last = text.lastIndex(of: "}")
-        else {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates = extractCandidateObjects(from: trimmed)
+        guard !candidates.isEmpty else {
             throw SummaryJSONError.noObject
         }
-        let object = String(text[first...last])
-        guard let data = object.data(using: .utf8) else {
-            throw SummaryJSONError.decoding("not UTF-8")
+
+        var lastError: SummaryJSONError = .noObject
+        for candidate in candidates {
+            guard let data = candidate.data(using: .utf8) else {
+                lastError = .decoding("not UTF-8")
+                continue
+            }
+            let decoded: SummaryResponse
+            do {
+                decoded = try JSONDecoder().decode(SummaryResponse.self, from: data)
+            } catch {
+                lastError = .decoding(error.localizedDescription)
+                continue
+            }
+            let summary = decoded.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !summary.isEmpty else {
+                throw SummaryJSONError.emptySummary
+            }
+            return (
+                summary,
+                decoded.decisions.map(clean),
+                decoded.actionItems,
+                decoded.openQuestions.map(clean)
+            )
         }
-        let decoded: SummaryResponse
-        do {
-            decoded = try JSONDecoder().decode(SummaryResponse.self, from: data)
-        } catch {
-            throw SummaryJSONError.decoding(error.localizedDescription)
+        throw lastError
+    }
+
+    private static func extractCandidateObjects(from text: String) -> [String] {
+        var fencedCandidates: [String] = []
+        var cursor = text.startIndex
+        while let openRange = text.range(of: "```", range: cursor..<text.endIndex) {
+            var bodyStart = openRange.upperBound
+            if let newline = text[bodyStart...].firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+                let info = text[bodyStart..<newline]
+                if !info.contains("{") {
+                    bodyStart = text.index(after: newline)
+                }
+            }
+            let body: Substring
+            if let closeRange = text.range(of: "```", range: bodyStart..<text.endIndex) {
+                body = text[bodyStart..<closeRange.lowerBound]
+                cursor = closeRange.upperBound
+            } else {
+                body = text[bodyStart..<text.endIndex]
+                cursor = text.endIndex
+            }
+            fencedCandidates.append(contentsOf: extractJSONObjects(from: body))
         }
-        let summary = decoded.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !summary.isEmpty else {
-            throw SummaryJSONError.emptySummary
+        if !fencedCandidates.isEmpty {
+            return fencedCandidates
         }
-        return (
-            summary,
-            decoded.decisions.map(clean),
-            decoded.actionItems,
-            decoded.openQuestions.map(clean)
-        )
+        return extractJSONObjects(from: text[...])
+    }
+
+    private static func extractJSONObjects(from slice: Substring) -> [String] {
+        var objects: [String] = []
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var start: Substring.Index?
+
+        for index in slice.indices {
+            let ch = slice[index]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+                continue
+            }
+            if ch == "\"" {
+                inString = true
+            } else if ch == "{" {
+                if depth == 0 {
+                    start = index
+                }
+                depth += 1
+            } else if ch == "}" {
+                if depth > 0 {
+                    depth -= 1
+                    if depth == 0, let objectStart = start {
+                        objects.append(String(slice[objectStart...index]))
+                        start = nil
+                    }
+                }
+            }
+        }
+
+        if objects.isEmpty,
+           let first = slice.firstIndex(of: "{"),
+           let last = slice.lastIndex(of: "}"),
+           first < last
+        {
+            objects.append(String(slice[first...last]))
+        }
+        return objects
     }
 
     private static func clean(_ value: String) -> String {
@@ -429,7 +524,11 @@ public enum SummaryValidator {
             errors.append("summary must not be empty")
         }
 
-        let segmentStarts = transcript.chronologicalSegments.map(\.segment.startTime)
+        let segmentRanges = transcript.chronologicalSegments.map { entry -> ClosedRange<TimeInterval> in
+            let start = entry.segment.startTime - 2
+            let end = max(entry.segment.startTime, entry.segment.endTime) + 2
+            return start...end
+        }
         for (index, item) in summary.actionItems.enumerated() {
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty {
@@ -443,7 +542,7 @@ public enum SummaryValidator {
                 errors.append("action_items[\(index)].timestamp '\(timestamp)' is not HH:MM:SS")
                 continue
             }
-            if !segmentStarts.contains(where: { abs($0 - seconds) <= 2 }) {
+            if !segmentRanges.contains(where: { $0.contains(seconds) }) {
                 warnings.append("action_items[\(index)].timestamp \(timestamp) is not grounded in the transcript")
             }
             if let owner = item.owner,
@@ -476,30 +575,65 @@ public enum SummaryValidator {
 public enum SummaryPromptBuilder {
     public static let version = "phase5-v1"
 
+    /// Canonical templates mirrored verbatim by `Prompts/summary-{system,map,final}.txt`
+    /// and verified for exact parity in `SummaryPlanningTests`.
+    public static let systemTemplate = """
+    You are a precise local meeting assistant. Use only the supplied transcript.
+    Never invent owners, dates, decisions, or action items. If a fact is not explicitly
+    supported by the transcript, omit it. Every action item must include the exact
+    transcript timestamp where it was discussed. Return valid JSON only when asked.
+    """
+
+    public static let mapTemplate = """
+    Extract evidence from part {{part}} of {{total}} of a meeting.
+    Preserve exact speaker names and [HH:MM:SS] timestamps. Do not summarize the whole
+    meeting yet. Return concise plain-text bullets for: decisions, action items (with
+    owner/date only if explicitly stated), open questions, and important facts.
+
+    TRANSCRIPT PART:
+    {{transcript}}
+    """
+
+    public static let finalTemplate = """
+    Create the final meeting notes for the meeting below. Use only the evidence.
+    Return JSON only, with exactly these keys:
+    {
+      "summary": "one paragraph",
+      "decisions": ["..."],
+      "action_items": [
+        {"text": "...", "owner": null, "due": null, "timestamp": "HH:MM:SS"}
+      ],
+      "open_questions": ["..."]
+    }
+
+    Requirements:
+    - Every action item must include a timestamp copied from the evidence.
+    - owner and due may be null unless explicitly present in the evidence.
+    - Do not invent facts. Prefer fewer, grounded items.
+    - Keep the summary concise but complete.
+
+    MEETING: {{title}}
+    DATE: {{date}}
+    PARTICIPANTS: {{participants}}
+
+    {{evidence}}
+    """
+
     public static func systemMessage() -> LLMMessage {
-        LLMMessage(
-            role: "system",
-            content: """
-            You are a precise local meeting assistant. Use only the supplied transcript.
-            Never invent owners, dates, decisions, or action items. If a fact is not explicitly
-            supported by the transcript, omit it. Every action item must include the exact
-            transcript timestamp where it was discussed. Return valid JSON only when asked.
-            """
-        )
+        LLMMessage(role: "system", content: systemTemplate)
     }
 
     public static func mapPrompt(chunk: SummaryChunk, totalChunks: Int) -> LLMMessage {
         LLMMessage(
             role: "user",
-            content: """
-            Extract evidence from part \(chunk.index + 1) of \(totalChunks) of a meeting.
-            Preserve exact speaker names and [HH:MM:SS] timestamps. Do not summarize the whole
-            meeting yet. Return concise plain-text bullets for: decisions, action items (with
-            owner/date only if explicitly stated), open questions, and important facts.
-
-            TRANSCRIPT PART:
-            \(chunk.text)
-            """
+            content: renderTemplate(
+                mapTemplate,
+                values: [
+                    "part": "\(chunk.index + 1)",
+                    "total": "\(totalChunks)",
+                    "transcript": chunk.text,
+                ]
+            )
         )
     }
 
@@ -519,42 +653,49 @@ public enum SummaryPromptBuilder {
             evidence = "TRANSCRIPT: (unavailable)"
         }
 
-        let retry = validationErrors.isEmpty
-            ? ""
-            : """
-
-            The previous answer failed validation:
-            \(validationErrors.map { "- \($0)" }.joined(separator: "\n"))
-            Return a corrected JSON object only.
-            """
-
-        return LLMMessage(
-            role: "user",
-            content: """
-            Create the final meeting notes for the meeting below. Use only the evidence.
-            Return JSON only, with exactly these keys:
-            {
-              "summary": "one paragraph",
-              "decisions": ["..."],
-              "action_items": [
-                {"text": "...", "owner": null, "due": null, "timestamp": "HH:MM:SS"}
-              ],
-              "open_questions": ["..."]
-            }
-
-            Requirements:
-            - Every action item must include a timestamp copied from the evidence.
-            - owner and due may be null unless explicitly present in the evidence.
-            - Do not invent facts. Prefer fewer, grounded items.
-            - Keep the summary concise but complete.
-
-            MEETING: \(meeting.title)
-            DATE: \(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))
-            PARTICIPANTS: \(participants.isEmpty ? "unknown" : participants.joined(separator: ", "))
-
-            \(evidence)
-            \(retry)
-            """
+        let base = renderTemplate(
+            finalTemplate,
+            values: [
+                "title": meeting.title,
+                "date": meeting.createdAt.formatted(date: .abbreviated, time: .shortened),
+                "participants": participants.isEmpty ? "unknown" : participants.joined(separator: ", "),
+                "evidence": evidence,
+            ]
         )
+
+        guard !validationErrors.isEmpty else {
+            return LLMMessage(role: "user", content: base)
+        }
+
+        let retry = """
+
+        The previous answer failed validation:
+        \(validationErrors.map { "- \($0)" }.joined(separator: "\n"))
+        Return a corrected JSON object only.
+        """
+        return LLMMessage(role: "user", content: base + "\n" + retry)
+    }
+
+    private static func renderTemplate(
+        _ template: String,
+        values: [String: String]
+    ) -> String {
+        var result = ""
+        result.reserveCapacity(template.count)
+        var cursor = template.startIndex
+        while let open = template.range(of: "{{", range: cursor..<template.endIndex),
+              let close = template.range(of: "}}", range: open.upperBound..<template.endIndex)
+        {
+            result.append(contentsOf: template[cursor..<open.lowerBound])
+            let key = String(template[open.upperBound..<close.lowerBound])
+            if let replacement = values[key] {
+                result.append(replacement)
+            } else {
+                result.append(contentsOf: template[open.lowerBound..<close.upperBound])
+            }
+            cursor = close.upperBound
+        }
+        result.append(contentsOf: template[cursor..<template.endIndex])
+        return result
     }
 }

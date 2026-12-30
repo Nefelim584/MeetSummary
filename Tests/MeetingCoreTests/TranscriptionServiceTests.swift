@@ -87,6 +87,86 @@ struct TranscriptionServiceTests {
         #expect(engine.callCount == 0)
     }
 
+    @Test func unloadsModelsWhenAllChunksFail() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try makeMeeting(root: root, audio: "audio-fail")
+        let engine = FakeEngine()
+        engine.transcribeError = ASREngineError.transcriptionFailed("boom")
+        let service = makeService(
+            root: root,
+            engine: engine,
+            segments: [SpeechSegment(startTime: 0, endTime: 5)]
+        )
+
+        do {
+            _ = try await service.transcribe(meeting: meeting, tracks: [.mic])
+            Issue.record("expected allChunksFailed")
+        } catch let error as TranscriptionError {
+            if case .allChunksFailed = error {
+                // expected
+            } else {
+                Issue.record("unexpected error: \(error)")
+            }
+        }
+        #expect(engine.unloadCount == 1)
+        #expect(await service.hasLoadedResources == false)
+    }
+
+    @Test func unloadsEngineWhenLoadModelsFails() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try makeMeeting(root: root, audio: "audio-load-fail")
+        let engine = FakeEngine()
+        engine.loadError = ASREngineError.loadFailed("missing weight")
+        let service = makeService(
+            root: root,
+            engine: engine,
+            segments: [SpeechSegment(startTime: 0, endTime: 5)]
+        )
+
+        do {
+            _ = try await service.transcribe(meeting: meeting, tracks: [.mic])
+            Issue.record("expected loadFailed")
+        } catch is ASREngineError {
+            // expected
+        }
+        #expect(engine.unloadCount == 1)
+        #expect(await service.hasLoadedResources == false)
+    }
+
+    @Test func cancelsMidChunkLoopAndUnloadsModels() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try makeMeeting(root: root, audio: "audio-cancel")
+        let engine = FakeEngine()
+        let service = makeService(
+            root: root,
+            engine: engine,
+            segments: (0..<5).map { idx in
+                SpeechSegment(startTime: Double(idx * 4), endTime: Double(idx * 4 + 3))
+            }
+        )
+
+        let task = Task {
+            try await service.transcribe(meeting: meeting, tracks: [.mic])
+        }
+        engine.onChunkStarted = { _ in
+            task.cancel()
+        }
+
+        do {
+            _ = try await task.value
+            Issue.record("expected CancellationError")
+        } catch is CancellationError {
+            // expected
+        }
+
+        #expect(engine.callCount == 1)
+        #expect(engine.unloadCount == 1)
+        #expect(await service.hasLoadedResources == false)
+    }
+
     private func makeService(
         root: URL,
         engine: FakeEngine,
@@ -158,17 +238,34 @@ private final class FakeEngine: ASREngine, @unchecked Sendable {
 
     private let lock = NSLock()
     private var calls = 0
+    private var unloads = 0
+    var loadError: Error?
+    var transcribeError: Error?
+    var onChunkStarted: (@Sendable (Int) -> Void)?
 
     var callCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return calls
+        lock.withLock { calls }
     }
 
-    func loadModels(progress: @escaping @Sendable (String) -> Void) async throws {}
+    var unloadCount: Int {
+        lock.withLock { unloads }
+    }
+
+    func loadModels(progress: @escaping @Sendable (String) -> Void) async throws {
+        if let loadError {
+            throw loadError
+        }
+    }
 
     func transcribe(samples: [Float], source: TrackKind) async throws -> ASRChunkResult {
-        incrementCallCount()
+        let count = lock.withLock { () -> Int in
+            calls += 1
+            return calls
+        }
+        onChunkStarted?(count)
+        if let transcribeError {
+            throw transcribeError
+        }
         return ASRChunkResult(
             text: "hello world",
             tokens: [
@@ -181,12 +278,8 @@ private final class FakeEngine: ASREngine, @unchecked Sendable {
         )
     }
 
-    func unload() async {}
-
-    private func incrementCallCount() {
-        lock.lock()
-        calls += 1
-        lock.unlock()
+    func unload() async {
+        lock.withLock { unloads += 1 }
     }
 }
 

@@ -1,5 +1,18 @@
+import Darwin
 import Foundation
 import GRDB
+
+public struct LibrarySyncReport: Sendable, Equatable {
+    public var updated: Int
+    public var skipped: Int
+    public var pruned: Int
+
+    public init(updated: Int, skipped: Int, pruned: Int) {
+        self.updated = updated
+        self.skipped = skipped
+        self.pruned = pruned
+    }
+}
 
 public enum LibraryArtifactKind: String, Codable, Sendable, CaseIterable {
     case transcript
@@ -149,10 +162,14 @@ public enum MeetingLibraryError: Error, LocalizedError, Sendable {
 
 public final class MeetingLibrary: @unchecked Sendable {
     public let databaseURL: URL
+    private let canonicalPath: String
     private let dbQueue: DatabaseQueue
+    private let stateLock = NSLock()
+    private var closed = false
 
     public init(databaseURL: URL) throws {
         self.databaseURL = databaseURL
+        self.canonicalPath = Self.canonicalDatabasePath(for: databaseURL)
         do {
             try FileManager.default.createDirectory(
                 at: databaseURL.deletingLastPathComponent(),
@@ -168,11 +185,46 @@ public final class MeetingLibrary: @unchecked Sendable {
             throw MeetingLibraryError.openFailed(error.localizedDescription)
         }
 
+        ActiveLibraryRegistry.shared.register(canonicalPath)
         do {
             try Self.migrator.migrate(dbQueue)
         } catch {
+            ActiveLibraryRegistry.shared.unregister(canonicalPath)
+            try? dbQueue.close()
             throw MeetingLibraryError.migrationFailed(error.localizedDescription)
         }
+    }
+
+    deinit {
+        let shouldUnregister = stateLock.withLock { () -> Bool in
+            guard !closed else { return false }
+            closed = true
+            return true
+        }
+        if shouldUnregister {
+            ActiveLibraryRegistry.shared.unregister(canonicalPath)
+        }
+    }
+
+    /// Explicitly closes the SQLite connection and releases the in-process active marker
+    /// so operations like `MeetingBackupService.restoreBackup` can replace the file safely.
+    public func close() throws {
+        let shouldClose = stateLock.withLock { () -> Bool in
+            guard !closed else { return false }
+            closed = true
+            return true
+        }
+        guard shouldClose else { return }
+        ActiveLibraryRegistry.shared.unregister(canonicalPath)
+        try dbQueue.close()
+    }
+
+    public static func hasActiveConnection(at databaseURL: URL) -> Bool {
+        ActiveLibraryRegistry.shared.isActive(canonicalDatabasePath(for: databaseURL))
+    }
+
+    private static func canonicalDatabasePath(for url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     public convenience init(paths: Paths) throws {
@@ -246,28 +298,120 @@ public final class MeetingLibrary: @unchecked Sendable {
             try db.execute(sql: "CREATE INDEX idx_meetings_summary ON meetings(summary_path)")
             try db.execute(sql: "CREATE INDEX idx_artifacts_meeting_kind ON artifacts(meeting_id, kind)")
         }
+        migrator.registerMigration("v2-library-indexes-and-sync") { db in
+            try db.execute(sql: "DROP INDEX IF EXISTS idx_artifacts_meeting_kind")
+            try db.execute(sql: "DROP INDEX IF EXISTS idx_meetings_transcript")
+            try db.execute(sql: "DROP INDEX IF EXISTS idx_meetings_summary")
+            try db.execute(sql: "ALTER TABLE meetings ADD COLUMN sync_fingerprint TEXT")
+        }
         return migrator
     }
 
     // MARK: - Synchronization
 
-    /// Import every meeting directory into the library. Safe to call on every launch.
+    /// Incrementally synchronizes meeting directories into the library, skipping unchanged
+    /// directories and pruning rows whose recording folders no longer exist on disk.
     public func syncFromDisk(recordingsDirectory: URL) throws {
-        let meetings = MeetingMetadataStore.list(in: recordingsDirectory)
-        let snapshots = meetings.map(Self.snapshot)
+        _ = try syncFromDiskReportingStats(recordingsDirectory: recordingsDirectory)
+    }
+
+    @discardableResult
+    public func syncFromDiskReportingStats(recordingsDirectory: URL) throws -> LibrarySyncReport {
+        let existingFingerprints: [String: String?]
+        do {
+            existingFingerprints = try dbQueue.read { db in
+                let rows = try Row.fetchAll(db, sql: "SELECT id, sync_fingerprint FROM meetings")
+                var map: [String: String?] = [:]
+                map.reserveCapacity(rows.count)
+                for row in rows {
+                    if let id: String = row["id"] {
+                        map[id] = row["sync_fingerprint"] as String?
+                    }
+                }
+                return map
+            }
+        } catch {
+            throw MeetingLibraryError.queryFailed(error.localizedDescription)
+        }
+
+        let fileManager = FileManager.default
+        let candidateDirectories: [URL]
+        if let entries = try? fileManager.contentsOfDirectory(
+            at: recordingsDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            candidateDirectories = entries.filter { url in
+                (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            }
+        } else {
+            candidateDirectories = []
+        }
+
+        var diskIDs: Set<String> = []
+        var snapshotsToUpsert: [Snapshot] = []
+        var skipped = 0
+
+        for directory in candidateDirectories {
+            let metadataFile = directory.appendingPathComponent(MeetingMetadataStore.fileName)
+            guard fileManager.fileExists(atPath: metadataFile.path) else { continue }
+
+            let fingerprint = Self.directoryFingerprint(for: directory)
+            // Fast path: folder name matches a known meeting UUID and its fingerprint is unchanged.
+            if let folderUUID = UUID(uuidString: directory.lastPathComponent) {
+                let idString = folderUUID.uuidString
+                if let stored = existingFingerprints[idString], stored == fingerprint {
+                    diskIDs.insert(idString)
+                    skipped += 1
+                    continue
+                }
+            }
+
+            guard let metadata = try? MeetingMetadataStore.load(from: directory) else {
+                continue
+            }
+            let idString = metadata.id.uuidString
+            diskIDs.insert(idString)
+            if let stored = existingFingerprints[idString], stored == fingerprint {
+                skipped += 1
+                continue
+            }
+            snapshotsToUpsert.append(Self.snapshot(metadata, fingerprint: fingerprint))
+        }
+
+        let idsToPrune = existingFingerprints.keys.filter { !diskIDs.contains($0) }
+
+        guard !snapshotsToUpsert.isEmpty || !idsToPrune.isEmpty else {
+            return LibrarySyncReport(updated: 0, skipped: skipped, pruned: 0)
+        }
+
         do {
             try dbQueue.write { db in
-                for snapshot in snapshots {
+                for id in idsToPrune {
+                    try db.execute(
+                        sql: "DELETE FROM meetings WHERE id = ?",
+                        arguments: [id]
+                    )
+                }
+                for snapshot in snapshotsToUpsert {
                     try Self.upsert(snapshot, in: db)
                 }
             }
         } catch {
             throw MeetingLibraryError.queryFailed(error.localizedDescription)
         }
+
+        return LibrarySyncReport(
+            updated: snapshotsToUpsert.count,
+            skipped: skipped,
+            pruned: idsToPrune.count
+        )
     }
 
     public func refresh(meeting: MeetingMetadata) throws {
-        let snapshot = Self.snapshot(meeting)
+        let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
+        let fingerprint = Self.directoryFingerprint(for: directory)
+        let snapshot = Self.snapshot(meeting, fingerprint: fingerprint)
         do {
             try dbQueue.write { db in
                 try Self.upsert(snapshot, in: db)
@@ -288,18 +432,20 @@ public final class MeetingLibrary: @unchecked Sendable {
                 arguments.append(limit)
             }
             let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
-            return try rows.map { row in
-                guard let id = UUID(uuidString: row["id"]) else {
-                    throw MeetingLibraryError.queryFailed("invalid meeting id")
-                }
-                return try Self.loadMeeting(id: id, db: db)
-            }
+            return try Self.loadMeetings(from: rows, db: db)
         }
     }
 
     public func meeting(id: UUID) throws -> LibraryMeeting? {
         try dbQueue.read { db in
-            try Self.loadMeetingIfPresent(id: id, db: db)
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT * FROM meetings WHERE id = ?",
+                arguments: [id.uuidString]
+            ) else {
+                return nil
+            }
+            return try Self.loadMeetings(from: [row], db: db).first
         }
     }
 
@@ -308,11 +454,15 @@ public final class MeetingLibrary: @unchecked Sendable {
         guard !normalized.isEmpty else {
             throw MeetingStoreError.notFound(prefix)
         }
+        let escaped = normalized
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
         let rows = try dbQueue.read { db in
             try Row.fetchAll(
                 db,
-                sql: "SELECT id FROM meetings WHERE lower(id) LIKE ? ORDER BY created_at DESC LIMIT 3",
-                arguments: [normalized + "%"]
+                sql: "SELECT id FROM meetings WHERE lower(id) LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 3",
+                arguments: [escaped + "%"]
             )
         }
         guard !rows.isEmpty else {
@@ -321,36 +471,17 @@ public final class MeetingLibrary: @unchecked Sendable {
         guard rows.count == 1 else {
             throw MeetingStoreError.ambiguous(prefix, rows.count)
         }
-        let id = UUID(uuidString: rows[0]["id"])!
-        guard let meeting = try meeting(id: id) else {
+        guard
+            let rawID: String = rows[0]["id"],
+            let id = UUID(uuidString: rawID),
+            let meeting = try meeting(id: id)
+        else {
             throw MeetingStoreError.notFound(prefix)
         }
         return meeting
     }
 
     // MARK: - Mutations
-
-    public func updateStatus(
-        meetingID: UUID,
-        status: MeetingStatus,
-        processingStatus: String? = nil
-    ) throws {
-        do {
-            try dbQueue.write { db in
-                try db.execute(
-                    sql: "UPDATE meetings SET status = ?, processing_status = ?, updated_at = ? WHERE id = ?",
-                    arguments: [
-                        status.rawValue,
-                        processingStatus ?? status.rawValue,
-                        Date().timeIntervalSince1970,
-                        meetingID.uuidString,
-                    ]
-                )
-            }
-        } catch {
-            throw MeetingLibraryError.queryFailed(error.localizedDescription)
-        }
-    }
 
     public func recordExport(
         meetingID: UUID,
@@ -371,9 +502,16 @@ public final class MeetingLibrary: @unchecked Sendable {
                     db: db
                 )
                 if let notesPath {
+                    let fingerprint = Self.directoryFingerprint(
+                        for: notesPath.deletingLastPathComponent()
+                    )
                     try db.execute(
-                        sql: "UPDATE meetings SET notes_path = ?, processing_status = 'exported', updated_at = ? WHERE id = ?",
-                        arguments: [notesPath.path, now, meetingID.uuidString]
+                        sql: """
+                            UPDATE meetings
+                            SET notes_path = ?, processing_status = 'exported', updated_at = ?, sync_fingerprint = ?
+                            WHERE id = ?
+                            """,
+                        arguments: [notesPath.path, now, fingerprint, meetingID.uuidString]
                     )
                     try Self.upsertArtifact(
                         meetingID: meetingID,
@@ -382,6 +520,11 @@ public final class MeetingLibrary: @unchecked Sendable {
                         status: "ready",
                         updatedAt: now,
                         db: db
+                    )
+                } else {
+                    try db.execute(
+                        sql: "UPDATE meetings SET processing_status = 'exported', updated_at = ? WHERE id = ?",
+                        arguments: [now, meetingID.uuidString]
                     )
                 }
             }
@@ -405,8 +548,10 @@ public final class MeetingLibrary: @unchecked Sendable {
                 )
             }
             if deleteFiles {
-                let directory = URL(fileURLWithPath: meeting?.directory ?? recordingsDirectory
-                    .appendingPathComponent(meetingID.uuidString).path, isDirectory: true)
+                let directory = recordingsDirectory.appendingPathComponent(
+                    meetingID.uuidString,
+                    isDirectory: true
+                )
                 if FileManager.default.fileExists(atPath: directory.path) {
                     try FileManager.default.removeItem(at: directory)
                 }
@@ -425,7 +570,6 @@ public final class MeetingLibrary: @unchecked Sendable {
     private struct Snapshot {
         var meeting: MeetingMetadata
         var participants: [String]
-        var processingStatus: String
         var transcriptPath: String?
         var summaryPath: String?
         var notesPath: String?
@@ -434,9 +578,61 @@ public final class MeetingLibrary: @unchecked Sendable {
         var llmVersion: String?
         var speakers: [LibrarySpeaker]
         var artifacts: [LibraryArtifact]
+        var syncFingerprint: String
+
+        func resolvedProcessingStatus(hasExportArtifact: Bool) -> String {
+            switch meeting.status {
+            case .recording:
+                return "recording"
+            case .failed:
+                return "failed"
+            case .cancelled:
+                return "cancelled"
+            case .finished:
+                if hasExportArtifact {
+                    return "exported"
+                } else if summaryPath != nil {
+                    return "summarized"
+                } else if transcriptPath != nil && diarizationVersion != nil {
+                    return "diarized"
+                } else if transcriptPath != nil {
+                    return "transcribed"
+                } else {
+                    return "finished"
+                }
+            }
+        }
     }
 
-    private static func snapshot(_ meeting: MeetingMetadata) -> Snapshot {
+    private static let fingerprintedFiles = [
+        MeetingMetadataStore.fileName,
+        TranscriptStore.fileName,
+        SpeakerStore.fileName,
+        "summary.json",
+        "notes.md",
+    ]
+
+    /// Fast syscall-only fingerprint combining the canonical directory path with each
+    /// tracked metadata/artifact file's nanosecond mtime and byte size.
+    private static func directoryFingerprint(for directory: URL) -> String {
+        let canonicalDir = directory.standardizedFileURL.path
+        var parts: [String] = [canonicalDir]
+        parts.reserveCapacity(1 + fingerprintedFiles.count)
+        for name in fingerprintedFiles {
+            let filePath = directory.appendingPathComponent(name).path
+            var info = stat()
+            if stat(filePath, &info) == 0 {
+                parts.append(
+                    "\(name):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_size)"
+                )
+            } else {
+                parts.append("\(name):missing")
+            }
+        }
+        return parts.joined(separator: "|")
+    }
+
+    private static func snapshot(_ meeting: MeetingMetadata, fingerprint: String) -> Snapshot {
         let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
         let transcriptURL = directory.appendingPathComponent(TranscriptStore.fileName)
         let speakersURL = directory.appendingPathComponent(SpeakerStore.fileName)
@@ -482,28 +678,6 @@ public final class MeetingLibrary: @unchecked Sendable {
             diarizationVersion = nil
         }
 
-        let processingStatus: String
-        switch meeting.status {
-        case .recording:
-            processingStatus = "recording"
-        case .failed:
-            processingStatus = "failed"
-        case .cancelled:
-            processingStatus = "cancelled"
-        case .finished:
-            if notesPath != nil {
-                processingStatus = "exported"
-            } else if summaryPath != nil {
-                processingStatus = "summarized"
-            } else if transcriptPath != nil && diarizationVersion != nil {
-                processingStatus = "diarized"
-            } else if transcriptPath != nil {
-                processingStatus = "transcribed"
-            } else {
-                processingStatus = "finished"
-            }
-        }
-
         var artifacts: [LibraryArtifact] = []
         artifacts.append(LibraryArtifact(
             kind: .transcript,
@@ -532,7 +706,6 @@ public final class MeetingLibrary: @unchecked Sendable {
         return Snapshot(
             meeting: meeting,
             participants: speakers.map(\.displayName),
-            processingStatus: processingStatus,
             transcriptPath: transcriptPath,
             summaryPath: summaryPath,
             notesPath: notesPath,
@@ -540,7 +713,8 @@ public final class MeetingLibrary: @unchecked Sendable {
             diarizationVersion: diarizationVersion,
             llmVersion: llmVersion,
             speakers: speakers,
-            artifacts: artifacts
+            artifacts: artifacts,
+            syncFingerprint: fingerprint
         )
     }
 
@@ -569,13 +743,22 @@ public final class MeetingLibrary: @unchecked Sendable {
 
     private static func upsert(_ snapshot: Snapshot, in db: Database) throws {
         let meeting = snapshot.meeting
+        let hasExportArtifact = try Row.fetchOne(
+            db,
+            sql: "SELECT 1 FROM artifacts WHERE meeting_id = ? AND kind = ? AND status = 'ready' AND path IS NOT NULL LIMIT 1",
+            arguments: [meeting.id.uuidString, LibraryArtifactKind.export.rawValue]
+        ) != nil
+        let processingStatus = snapshot.resolvedProcessingStatus(
+            hasExportArtifact: hasExportArtifact
+        )
         let participants = String(decoding: try JSONEncoder().encode(snapshot.participants), as: UTF8.self)
         try db.execute(sql: """
             INSERT INTO meetings (
                 id, title, created_at, updated_at, duration_seconds, status, processing_status,
                 directory, error, participants, transcript_path, summary_path, notes_path,
-                asr_version, diarization_version, llm_version, app_version, macos_version
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                asr_version, diarization_version, llm_version, app_version, macos_version,
+                sync_fingerprint
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 created_at = excluded.created_at,
@@ -593,7 +776,8 @@ public final class MeetingLibrary: @unchecked Sendable {
                 diarization_version = excluded.diarization_version,
                 llm_version = excluded.llm_version,
                 app_version = excluded.app_version,
-                macos_version = excluded.macos_version
+                macos_version = excluded.macos_version,
+                sync_fingerprint = excluded.sync_fingerprint
             """, arguments: [
                 meeting.id.uuidString,
                 meeting.title,
@@ -601,7 +785,7 @@ public final class MeetingLibrary: @unchecked Sendable {
                 meeting.updatedAt.timeIntervalSince1970,
                 meeting.durationSeconds,
                 meeting.status.rawValue,
-                snapshot.processingStatus,
+                processingStatus,
                 meeting.directory,
                 meeting.error,
                 participants,
@@ -613,6 +797,7 @@ public final class MeetingLibrary: @unchecked Sendable {
                 snapshot.llmVersion,
                 meeting.appVersion,
                 meeting.macOSVersion,
+                snapshot.syncFingerprint,
             ])
 
         try db.execute(
@@ -632,7 +817,7 @@ public final class MeetingLibrary: @unchecked Sendable {
                     track.sampleRate,
                     track.channelCount,
                     track.durationSeconds,
-                    track.firstHostTime.map { Int64($0) },
+                    track.firstHostTime.map { Int64(bitPattern: $0) },
                     track.startOffsetSeconds,
                 ])
         }
@@ -695,117 +880,163 @@ public final class MeetingLibrary: @unchecked Sendable {
             ])
     }
 
-    // MARK: - Row loading
+    // MARK: - Row loading (batched 4-query fetch)
 
-    private static func loadMeetingIfPresent(id: UUID, db: Database) throws -> LibraryMeeting? {
-        guard try Row.fetchOne(
-            db,
-            sql: "SELECT * FROM meetings WHERE id = ?",
-            arguments: [id.uuidString]
-        ) != nil else {
-            return nil
-        }
-        return try loadMeeting(id: id, db: db)
-    }
+    private static func loadMeetings(from rows: [Row], db: Database) throws -> [LibraryMeeting] {
+        guard !rows.isEmpty else { return [] }
 
-    private static func loadMeeting(id: UUID, db: Database) throws -> LibraryMeeting {
-        guard let row = try Row.fetchOne(
-            db,
-            sql: "SELECT * FROM meetings WHERE id = ?",
-            arguments: [id.uuidString]
-        ) else {
-            throw MeetingLibraryError.queryFailed("meeting \(id.uuidString) disappeared")
-        }
-
-        let tracks = try Row.fetchAll(
-            db,
-            sql: "SELECT * FROM tracks WHERE meeting_id = ? ORDER BY kind",
-            arguments: [id.uuidString]
-        ).compactMap { row -> AudioTrackMetadata? in
-            guard
-                let kind = TrackKind(rawValue: row["kind"]),
-                let fileName: String = row["file_name"]
-            else {
-                return nil
+        let ids: [String] = try rows.map { row in
+            guard let rawID: String = row["id"], UUID(uuidString: rawID) != nil else {
+                throw MeetingLibraryError.queryFailed("invalid meeting id")
             }
-            return AudioTrackMetadata(
-                kind: kind,
-                fileName: fileName,
-                sampleRate: row["sample_rate"],
-                channelCount: row["channel_count"],
+            return rawID
+        }
+
+        var tracksByMeeting: [String: [AudioTrackMetadata]] = [:]
+        var speakersByMeeting: [String: [LibrarySpeaker]] = [:]
+        var artifactsByMeeting: [String: [LibraryArtifact]] = [:]
+
+        // Chunk IN-clauses by 500 to stay comfortably under SQLite's bind parameter limit.
+        let chunkSize = 500
+        for start in stride(from: 0, to: ids.count, by: chunkSize) {
+            let chunk = Array(ids[start..<min(start + chunkSize, ids.count)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let args = StatementArguments(chunk)
+
+            let trackRows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM tracks WHERE meeting_id IN (\(placeholders)) ORDER BY kind",
+                arguments: args
+            )
+            for row in trackRows {
+                guard
+                    let meetingID: String = row["meeting_id"],
+                    let kind = TrackKind(rawValue: row["kind"]),
+                    let fileName: String = row["file_name"]
+                else {
+                    continue
+                }
+                let track = AudioTrackMetadata(
+                    kind: kind,
+                    fileName: fileName,
+                    sampleRate: row["sample_rate"],
+                    channelCount: row["channel_count"],
+                    durationSeconds: row["duration_seconds"],
+                    firstHostTime: (row["first_host_time"] as Int64?).map { UInt64(bitPattern: $0) },
+                    startOffsetSeconds: row["start_offset_seconds"]
+                )
+                tracksByMeeting[meetingID, default: []].append(track)
+            }
+
+            let speakerRows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM speakers WHERE meeting_id IN (\(placeholders)) ORDER BY first_seen, speaker_id",
+                arguments: args
+            )
+            for row in speakerRows {
+                guard let meetingID: String = row["meeting_id"] else { continue }
+                let speaker = LibrarySpeaker(
+                    id: row["speaker_id"],
+                    displayName: row["display_name"],
+                    color: row["color"],
+                    track: (row["track"] as String?).flatMap(TrackKind.init(rawValue:)),
+                    firstSeen: row["first_seen"]
+                )
+                speakersByMeeting[meetingID, default: []].append(speaker)
+            }
+
+            let artifactRows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM artifacts WHERE meeting_id IN (\(placeholders)) ORDER BY kind",
+                arguments: args
+            )
+            for row in artifactRows {
+                guard
+                    let meetingID: String = row["meeting_id"],
+                    let kind = LibraryArtifactKind(rawValue: row["kind"])
+                else {
+                    continue
+                }
+                let artifact = LibraryArtifact(
+                    kind: kind,
+                    path: row["path"],
+                    status: row["status"],
+                    modelVersion: row["model_version"],
+                    updatedAt: (row["updated_at"] as Double?).map(Date.init(timeIntervalSince1970:))
+                )
+                artifactsByMeeting[meetingID, default: []].append(artifact)
+            }
+        }
+
+        let decoder = JSONDecoder()
+        return try rows.map { row in
+            guard
+                let rawID: String = row["id"],
+                let id = UUID(uuidString: rawID),
+                let status = MeetingStatus(rawValue: row["status"])
+            else {
+                throw MeetingLibraryError.queryFailed("invalid meeting row")
+            }
+            let participantsData = (row["participants"] as String? ?? "[]").data(using: .utf8) ?? Data()
+            let participants = (try? decoder.decode([String].self, from: participantsData)) ?? []
+
+            return LibraryMeeting(
+                id: id,
+                title: row["title"],
+                createdAt: Date(timeIntervalSince1970: row["created_at"]),
+                updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
                 durationSeconds: row["duration_seconds"],
-                firstHostTime: (row["first_host_time"] as Int64?).map { UInt64($0) },
-                startOffsetSeconds: row["start_offset_seconds"]
+                status: status,
+                processingStatus: row["processing_status"],
+                directory: row["directory"],
+                error: row["error"],
+                participants: participants,
+                transcriptPath: row["transcript_path"],
+                summaryPath: row["summary_path"],
+                notesPath: row["notes_path"],
+                asrVersion: row["asr_version"],
+                diarizationVersion: row["diarization_version"],
+                llmVersion: row["llm_version"],
+                appVersion: row["app_version"],
+                macOSVersion: row["macos_version"],
+                tracks: tracksByMeeting[rawID] ?? [],
+                speakers: speakersByMeeting[rawID] ?? [],
+                artifacts: artifactsByMeeting[rawID] ?? []
             )
         }
-
-        let speakers = try Row.fetchAll(
-            db,
-            sql: "SELECT * FROM speakers WHERE meeting_id = ? ORDER BY first_seen, speaker_id",
-            arguments: [id.uuidString]
-        ).map { row in
-            LibrarySpeaker(
-                id: row["speaker_id"],
-                displayName: row["display_name"],
-                color: row["color"],
-                track: (row["track"] as String?).flatMap(TrackKind.init(rawValue:)),
-                firstSeen: row["first_seen"]
-            )
-        }
-
-        let artifacts = try Row.fetchAll(
-            db,
-            sql: "SELECT * FROM artifacts WHERE meeting_id = ? ORDER BY kind",
-            arguments: [id.uuidString]
-        ).compactMap { row -> LibraryArtifact? in
-            guard let kind = LibraryArtifactKind(rawValue: row["kind"]) else { return nil }
-            return LibraryArtifact(
-                kind: kind,
-                path: row["path"],
-                status: row["status"],
-                modelVersion: row["model_version"],
-                updatedAt: (row["updated_at"] as Double?).map(Date.init(timeIntervalSince1970:))
-            )
-        }
-
-        let participantsData = (row["participants"] as String? ?? "[]").data(using: .utf8) ?? Data()
-        let participants = (try? JSONDecoder().decode([String].self, from: participantsData)) ?? []
-
-        guard
-            let id = UUID(uuidString: row["id"]),
-            let status = MeetingStatus(rawValue: row["status"])
-        else {
-            throw MeetingLibraryError.queryFailed("invalid meeting row")
-        }
-
-        return LibraryMeeting(
-            id: id,
-            title: row["title"],
-            createdAt: Date(timeIntervalSince1970: row["created_at"]),
-            updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
-            durationSeconds: row["duration_seconds"],
-            status: status,
-            processingStatus: row["processing_status"],
-            directory: row["directory"],
-            error: row["error"],
-            participants: participants,
-            transcriptPath: row["transcript_path"],
-            summaryPath: row["summary_path"],
-            notesPath: row["notes_path"],
-            asrVersion: row["asr_version"],
-            diarizationVersion: row["diarization_version"],
-            llmVersion: row["llm_version"],
-            appVersion: row["app_version"],
-            macOSVersion: row["macos_version"],
-            tracks: tracks,
-            speakers: speakers,
-            artifacts: artifacts
-        )
     }
 }
 
 public extension Paths {
     var libraryDatabase: URL {
         appSupport.appendingPathComponent("library.sqlite", isDirectory: false)
+    }
+}
+
+private final class ActiveLibraryRegistry: @unchecked Sendable {
+    static let shared = ActiveLibraryRegistry()
+
+    private let lock = NSLock()
+    private var activeCounts: [String: Int] = [:]
+
+    func register(_ path: String) {
+        lock.withLock {
+            activeCounts[path, default: 0] += 1
+        }
+    }
+
+    func unregister(_ path: String) {
+        lock.withLock {
+            guard let current = activeCounts[path] else { return }
+            if current <= 1 {
+                activeCounts.removeValue(forKey: path)
+            } else {
+                activeCounts[path] = current - 1
+            }
+        }
+    }
+
+    func isActive(_ path: String) -> Bool {
+        lock.withLock { (activeCounts[path] ?? 0) > 0 }
     }
 }

@@ -66,7 +66,7 @@ struct TranscriptCommand: ParsableCommand {
                 if segment.warnings.contains(where: { $0.kind == .speakerOverlap }) {
                     marker += " [overlap]"
                 }
-                print("[\(timestamp(segment.startTime))] \(label): \(segment.text)\(marker)")
+                print("[\(Format.timestamp(segment.startTime))] \(label): \(segment.text)\(marker)")
             }
 
             if transcript.warnings.contains(where: { $0.kind == .echoSuspected }) {
@@ -76,10 +76,5 @@ struct TranscriptCommand: ParsableCommand {
             CLIOutput.printError(error.localizedDescription)
             throw ExitCode.failure
         }
-    }
-
-    private func timestamp(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
     }
 }

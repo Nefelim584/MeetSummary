@@ -110,6 +110,7 @@ public struct DoctorContext: Sendable {
     public let llmConfig: LLMConfig
     public let systemInfo: SystemInfo
     public let microphone: MicrophoneAuthorization
+    public let systemAudio: SystemAudioAuthorization
     public let runProcess: ProcessCheck
     public let checkLLMHealth: @Sendable () async -> LLMHealth
 
@@ -118,6 +119,7 @@ public struct DoctorContext: Sendable {
         llmConfig: LLMConfig,
         systemInfo: SystemInfo,
         microphone: MicrophoneAuthorization,
+        systemAudio: SystemAudioAuthorization = .authorized,
         runProcess: @escaping ProcessCheck,
         checkLLMHealth: @escaping @Sendable () async -> LLMHealth
     ) {
@@ -125,6 +127,7 @@ public struct DoctorContext: Sendable {
         self.llmConfig = llmConfig
         self.systemInfo = systemInfo
         self.microphone = microphone
+        self.systemAudio = systemAudio
         self.runProcess = runProcess
         self.checkLLMHealth = checkLLMHealth
     }
@@ -137,6 +140,7 @@ public struct DoctorContext: Sendable {
             llmConfig: config,
             systemInfo: SystemInfo.current(),
             microphone: MicrophonePermission.current(),
+            systemAudio: SystemAudioPermission.current(),
             runProcess: { executable, arguments, environment, timeout in
                 await runner.run(
                     executable: executable,
@@ -167,6 +171,7 @@ public struct Doctor: Sendable {
         checks.append(checkDisk())
         checks.append(await checkXcode())
         checks.append(checkMicrophone())
+        checks.append(checkSystemAudio())
         checks.append(await checkLLMBinary())
         checks.append(checkModels())
         checks.append(await checkLLMEndpoint(startIfNeeded: startLLMServer))
@@ -344,10 +349,8 @@ public struct Doctor: Sendable {
         return DoctorCheck(
             id: "xcode",
             title: "Xcode",
-            status: .fail,
-            detail: "Xcode.app not found; only Command Line Tools may be installed",
-            remediation: "Install Xcode from the App Store, then run "
-                + sudoSelectCommand(for: URL(fileURLWithPath: "/Applications/Xcode.app"))
+            status: .skipped,
+            detail: "Xcode.app not installed (only required to build from source)"
         )
     }
 
@@ -398,6 +401,42 @@ public struct Doctor: Sendable {
         }
     }
 
+    private func checkSystemAudio() -> DoctorCheck {
+        switch context.systemAudio {
+        case .authorized:
+            return DoctorCheck(
+                id: "system.audio",
+                title: "System audio permission",
+                status: .pass,
+                detail: "authorized for this process"
+            )
+        case .notDetermined:
+            return DoctorCheck(
+                id: "system.audio",
+                title: "System audio permission",
+                status: .warn,
+                detail: "not requested yet; macOS will prompt on first recording",
+                remediation: "Accept the prompt, or enable MeetSummary in System Settings → Privacy & Security → Screen & System Audio Recording."
+            )
+        case .unavailable:
+            return DoctorCheck(
+                id: "system.audio",
+                title: "System audio permission",
+                status: .warn,
+                detail: "cannot preflight on this macOS build; macOS will prompt on first recording",
+                remediation: "Verify MeetSummary is enabled in System Settings → Privacy & Security → Screen & System Audio Recording."
+            )
+        case .denied:
+            return DoctorCheck(
+                id: "system.audio",
+                title: "System audio permission",
+                status: .fail,
+                detail: "denied for this process",
+                remediation: "System Settings → Privacy & Security → Screen & System Audio Recording → enable MeetSummary."
+            )
+        }
+    }
+
     private func checkLLMBinary() async -> DoctorCheck {
         let executable = context.llmConfig.executable
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -431,21 +470,24 @@ public struct Doctor: Sendable {
         }
 
         let usage = result.combinedOutput
+        let preset = context.llmConfig.preset.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasServerMode = usage.contains("-s")
-        let hasPreset = usage.contains("-Q4u")
+        let hasPreset = preset.isEmpty || usage.contains(preset)
         if hasServerMode && hasPreset {
+            let presetNote = preset.isEmpty ? "server mode" : "server mode and \(preset) preset"
             return DoctorCheck(
                 id: "llm.binary",
                 title: "llm launcher",
                 status: .pass,
-                detail: "\(executable.path) reports server mode and -Q4u preset"
+                detail: "\(executable.path) reports \(presetNote)"
             )
         }
+        let expected = preset.isEmpty ? "-s" : "-s or \(preset)"
         return DoctorCheck(
             id: "llm.binary",
             title: "llm launcher",
             status: .warn,
-            detail: "help output is missing expected flags (-s or -Q4u)",
+            detail: "help output is missing expected flags (\(expected))",
             remediation: "Verify the wrapper version and preset."
         )
     }
@@ -491,48 +533,52 @@ public struct Doctor: Sendable {
     private func checkLLMEndpoint(startIfNeeded: Bool) async -> DoctorCheck {
         let config = context.llmConfig
         let endpoint = config.modelsURL.absoluteString
-        var health = await context.checkLLMHealth()
-        var startedTemporary = false
-        var controller: LLMServerController?
-        defer { controller?.stop() }
+        let controller = LLMServerController()
+        let sessionManager = LLMSessionManager(
+            checkHealth: { _ in await self.context.checkLLMHealth() },
+            startServer: { cfg, logs in try controller.start(config: cfg, logsDirectory: logs) },
+            waitForHealth: { cfg, timeout in await controller.waitForHealth(config: cfg, timeout: timeout) },
+            stopServer: { await controller.stopAsync() }
+        )
 
-        if case .down = health, startIfNeeded {
-            let server = LLMServerController()
-            controller = server
-            do {
-                try server.start(config: config, logsDirectory: context.paths.logs)
-                startedTemporary = true
-                health = await server.waitForHealth(config: config, timeout: 90)
-            } catch {
-                return DoctorCheck(
-                    id: "llm.endpoint",
-                    title: "LLM server",
-                    status: .warn,
-                    detail: "not reachable at \(endpoint); start failed: \(error.localizedDescription)",
-                    remediation: "Start it manually: \(config.launchCommand)"
-                )
+        do {
+            return try await sessionManager.withSession(
+                config: config,
+                logsDirectory: context.paths.logs,
+                autoStart: startIfNeeded,
+                startupTimeout: 90
+            ) { session in
+                switch session.health {
+                case .up(let models):
+                    let suffix = session.startedTemporarily
+                        ? " (temporary server started and stopped by doctor)"
+                        : ""
+                    let modelText = models.isEmpty
+                        ? "no model ids reported"
+                        : models.joined(separator: ", ")
+                    return DoctorCheck(
+                        id: "llm.endpoint",
+                        title: "LLM server",
+                        status: .pass,
+                        detail: "reachable at \(endpoint); models: \(modelText)\(suffix)"
+                    )
+                case .down(let reason):
+                    return DoctorCheck(
+                        id: "llm.endpoint",
+                        title: "LLM server",
+                        status: .warn,
+                        detail: "not reachable at \(endpoint): \(reason)",
+                        remediation: "Start it with: \(config.launchCommand)"
+                    )
+                }
             }
-        }
-
-        switch health {
-        case .up(let models):
-            let suffix = startedTemporary
-                ? " (temporary server started and stopped by doctor)"
-                : ""
-            let modelText = models.isEmpty ? "no model ids reported" : models.joined(separator: ", ")
-            return DoctorCheck(
-                id: "llm.endpoint",
-                title: "LLM server",
-                status: .pass,
-                detail: "reachable at \(endpoint); models: \(modelText)\(suffix)"
-            )
-        case .down(let reason):
+        } catch {
             return DoctorCheck(
                 id: "llm.endpoint",
                 title: "LLM server",
                 status: .warn,
-                detail: "not reachable at \(endpoint): \(reason)",
-                remediation: "Start it with: \(config.launchCommand)"
+                detail: "not reachable at \(endpoint); start failed: \(error.localizedDescription)",
+                remediation: "Start it manually: \(config.launchCommand)"
             )
         }
     }

@@ -45,7 +45,7 @@ struct ListCommand: ParsableCommand {
                 print(
                     meeting.id.uuidString.padded(36) + "  "
                         + formatter.string(from: meeting.createdAt).padded(16) + "  "
-                        + MeetingMarkdown.durationString(meeting.durationSeconds).padded(9) + "  "
+                        + Format.duration(meeting.durationSeconds).padded(9) + "  "
                         + meeting.processingStatus.padded(12) + "  "
                         + participants.padded(24) + "  "
                         + title
@@ -87,7 +87,7 @@ struct ShowCommand: ParsableCommand {
             print("ID:          \(meeting.id.uuidString)")
             print("Created:     \(formatter.string(from: meeting.createdAt))")
             print("Updated:     \(formatter.string(from: meeting.updatedAt))")
-            print("Duration:    \(MeetingMarkdown.durationString(meeting.durationSeconds))")
+            print("Duration:    \(Format.duration(meeting.durationSeconds))")
             print("Status:      \(meeting.status.rawValue)")
             print("Processing:  \(meeting.processingStatus)")
             print("Directory:   \(meeting.directory)")
@@ -111,7 +111,7 @@ struct ShowCommand: ParsableCommand {
                     print(
                         "  \(track.kind.displayName) (\(track.fileName)): "
                             + "\(Int(track.sampleRate)) Hz, \(track.channelCount) ch, "
-                            + "\(MeetingMarkdown.durationString(track.durationSeconds))"
+                            + "\(Format.duration(track.durationSeconds))"
                     )
                 }
             }
@@ -231,9 +231,6 @@ struct DeleteCommand: ParsableCommand {
     @Flag(name: .long, help: "Confirm deletion.")
     var yes = false
 
-    @Flag(name: .customLong("keep-files"), help: "Remove the library entry but keep the recording directory.")
-    var keepFiles = false
-
     @Flag(name: .customLong("delete-export"), help: "Also delete the last exported Markdown file.")
     var deleteExport = false
 
@@ -249,13 +246,10 @@ struct DeleteCommand: ParsableCommand {
             try library.delete(
                 meetingID: record.id,
                 recordingsDirectory: config.paths.recordings,
-                deleteFiles: !keepFiles,
+                deleteFiles: true,
                 deleteExport: deleteExport
             )
             print("Deleted \(record.id.uuidString) — \(record.title)")
-            if keepFiles {
-                print("Kept recording directory: \(record.directory)")
-            }
         } catch {
             CLIOutput.printError(error.localizedDescription)
             throw ExitCode.failure
@@ -277,7 +271,10 @@ struct StorageCommand: ParsableCommand {
         Logging.bootstrap(paths: config.paths)
         do {
             let library = try openMeetingLibrary(config: config)
-            let report = try StorageUsage.report(library: library)
+            let report = try StorageUsage.report(
+                library: library,
+                recordingsDirectory: config.paths.recordings
+            )
             if json {
                 try CLIOutput.printJSON(report)
                 return
@@ -314,13 +311,4 @@ private func revealInFinder(_ url: URL) {
     process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
     process.arguments = ["-R", url.path]
     try? process.run()
-}
-
-private extension String {
-    func padded(_ length: Int) -> String {
-        if count >= length {
-            return self
-        }
-        return self + String(repeating: " ", count: length - count)
-    }
 }

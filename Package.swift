@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "MeetingCore", targets: ["MeetingCore"]),
+        .library(name: "MeetingAppCore", targets: ["MeetingAppCore"]),
         .executable(name: "meet", targets: ["meet"]),
     ],
     dependencies: [
@@ -36,10 +37,15 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Accelerate"),
                 .linkedFramework("CoreAudio"),
-                .linkedFramework("CoreGraphics"),
-                .linkedFramework("CoreML"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("NaturalLanguage"),
+            ]
+        ),
+        .target(
+            name: "MeetingAppCore",
+            dependencies: ["MeetingCore"],
+            linkerSettings: [
+                .linkedFramework("AVFoundation"),
             ]
         ),
         .executableTarget(
@@ -53,6 +59,14 @@ let package = Package(
             name: "MeetingCoreTests",
             dependencies: ["MeetingCore"],
             exclude: ["Fixtures"]
+        ),
+        .testTarget(
+            name: "MeetingAppCoreTests",
+            dependencies: ["MeetingAppCore", "MeetingCore"]
+        ),
+        .testTarget(
+            name: "MeetCLITests",
+            dependencies: ["MeetingCore", "meet"]
         ),
     ]
 )

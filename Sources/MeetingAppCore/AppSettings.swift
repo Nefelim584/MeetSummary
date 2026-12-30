@@ -4,26 +4,26 @@ import Observation
 
 @MainActor
 @Observable
-final class AppSettings {
+public final class AppSettings {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let baseLLM: LLMConfig
 
-    var vaultPath: String {
+    public var vaultPath: String {
         didSet { defaults.set(vaultPath, forKey: Keys.vaultPath) }
     }
-    var llmPort: Int {
+    public var llmPort: Int {
         didSet { defaults.set(llmPort, forKey: Keys.llmPort) }
     }
-    var llmContext: Int {
+    public var llmContext: Int {
         didSet { defaults.set(llmContext, forKey: Keys.llmContext) }
     }
-    var autoStartLLM: Bool {
+    public var autoStartLLM: Bool {
         didSet { defaults.set(autoStartLLM, forKey: Keys.autoStartLLM) }
     }
-    var deleteAudioAfterExport: Bool {
+    public var deleteAudioAfterExport: Bool {
         didSet { defaults.set(deleteAudioAfterExport, forKey: Keys.deleteAudioAfterExport) }
     }
-    var deleteAudioAfterTranscription: Bool {
+    public var deleteAudioAfterTranscription: Bool {
         didSet {
             defaults.set(
                 deleteAudioAfterTranscription,
@@ -31,31 +31,29 @@ final class AppSettings {
             )
         }
     }
-    var notionParentPageID: String {
+    public var notionParentPageID: String {
         didSet { defaults.set(notionParentPageID, forKey: Keys.notionParentPageID) }
     }
-    var notionCloudExportEnabled: Bool {
+    public var notionCloudExportEnabled: Bool {
         didSet {
             defaults.set(notionCloudExportEnabled, forKey: Keys.notionCloudExportEnabled)
         }
     }
-    var asrEngine: String {
-        didSet { defaults.set(asrEngine, forKey: Keys.asrEngine) }
-    }
-    var languageHint: String {
-        didSet { defaults.set(languageHint, forKey: Keys.languageHint) }
-    }
-    var liveCaptionsEnabled: Bool {
+    public var liveCaptionsEnabled: Bool {
         didSet { defaults.set(liveCaptionsEnabled, forKey: Keys.liveCaptionsEnabled) }
     }
-    var hasCompletedOnboarding: Bool {
+    public var hasCompletedOnboarding: Bool {
         didSet { defaults.set(hasCompletedOnboarding, forKey: Keys.onboarding) }
     }
 
-    init(defaults: UserDefaults = .standard, baseLLM: LLMConfig = AppConfig.live().llm) {
+    public init(
+        defaults: UserDefaults = .standard,
+        baseLLM: LLMConfig = AppConfig.live().llm,
+        defaultVaultPath: String? = nil
+    ) {
         self.defaults = defaults
         self.baseLLM = baseLLM
-        let defaultVault = AppConfig.live().paths.vault.path
+        let defaultVault = defaultVaultPath ?? AppConfig.live().paths.vault.path
         vaultPath = defaults.string(forKey: Keys.vaultPath) ?? defaultVault
         llmPort = defaults.object(forKey: Keys.llmPort) as? Int ?? baseLLM.port
         llmContext = defaults.object(forKey: Keys.llmContext) as? Int ?? baseLLM.contextSize
@@ -68,20 +66,18 @@ final class AppSettings {
         notionCloudExportEnabled = defaults.object(
             forKey: Keys.notionCloudExportEnabled
         ) as? Bool ?? false
-        asrEngine = defaults.string(forKey: Keys.asrEngine) ?? "parakeet-tdt-0.6b-v3"
-        languageHint = defaults.string(forKey: Keys.languageHint) ?? "auto"
         liveCaptionsEnabled = defaults.object(forKey: Keys.liveCaptionsEnabled) as? Bool ?? false
         hasCompletedOnboarding = defaults.bool(forKey: Keys.onboarding)
     }
 
-    var vaultURL: URL {
+    public var vaultURL: URL {
         URL(
             fileURLWithPath: NSString(string: vaultPath).expandingTildeInPath,
             isDirectory: true
         )
     }
 
-    var snapshot: AppSettingsSnapshot {
+    public var snapshot: AppSettingsSnapshot {
         AppSettingsSnapshot(
             vaultPath: vaultPath,
             llmPort: llmPort,
@@ -89,15 +85,15 @@ final class AppSettings {
             autoStartLLM: autoStartLLM,
             deleteAudioAfterExport: deleteAudioAfterExport,
             deleteAudioAfterTranscription: deleteAudioAfterTranscription,
-            asrEngine: asrEngine,
-            languageHint: languageHint,
+            asrEngine: AppSettingsSnapshot.defaultASREngine,
+            languageHint: AppSettingsSnapshot.defaultLanguageHint,
             liveCaptionsEnabled: liveCaptionsEnabled,
             notionParentPageID: notionParentPageID,
             notionCloudExportEnabled: notionCloudExportEnabled
         )
     }
 
-    func apply(_ snapshot: AppSettingsSnapshot) {
+    public func apply(_ snapshot: AppSettingsSnapshot) {
         let value = snapshot.validated()
         vaultPath = value.vaultPath
         llmPort = value.llmPort
@@ -105,20 +101,18 @@ final class AppSettings {
         autoStartLLM = value.autoStartLLM
         deleteAudioAfterExport = value.deleteAudioAfterExport
         deleteAudioAfterTranscription = value.deleteAudioAfterTranscription
-        asrEngine = value.asrEngine
-        languageHint = value.languageHint
         liveCaptionsEnabled = value.liveCaptionsEnabled
         notionParentPageID = value.notionParentPageID
         notionCloudExportEnabled = value.notionCloudExportEnabled
     }
 
-    func llmConfig(base: LLMConfig) -> LLMConfig {
+    public func llmConfig(base: LLMConfig) -> LLMConfig {
         LLMConfig(
             executable: base.executable,
             preset: base.preset,
             host: base.host,
-            port: max(1, llmPort),
-            contextSize: max(2_048, llmContext),
+            port: min(max(1, llmPort), 65_535),
+            contextSize: min(max(2_048, llmContext), 65_536),
             gpuLayers: base.gpuLayers,
             threads: base.threads,
             modelPath: base.modelPath
@@ -134,8 +128,6 @@ final class AppSettings {
         static let deleteAudioAfterTranscription = "settings.deleteAudioAfterTranscription"
         static let notionParentPageID = "settings.notionParentPageID"
         static let notionCloudExportEnabled = "settings.notionCloudExportEnabled"
-        static let asrEngine = "settings.asrEngine"
-        static let languageHint = "settings.languageHint"
         static let liveCaptionsEnabled = "settings.liveCaptionsEnabled"
         static let onboarding = "settings.hasCompletedOnboarding"
     }

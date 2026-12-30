@@ -1,4 +1,5 @@
 import AppKit
+import MeetingAppCore
 import MeetingCore
 import SwiftUI
 
@@ -16,7 +17,7 @@ struct ContentView: View {
                 AppBackground()
                 if let meeting = app.selectedMeeting {
                     MeetingDetailView(meeting: meeting, app: app)
-                        .id("\(meeting.id.uuidString)-\(app.dataVersion)")
+                        .id(meeting.id)
                 } else {
                     WelcomeView(showRecording: $showRecording)
                 }
@@ -26,7 +27,7 @@ struct ContentView: View {
         .frame(minWidth: 980, minHeight: 640)
         .sheet(isPresented: $showRecording, onDismiss: {
             app.reloadMeetings()
-            if let id = app.recording.lastMeeting?.id {
+            if let id = app.recording.consumeFinishedMeetingID() {
                 app.selectedMeetingID = id
             }
         }) {
@@ -49,8 +50,8 @@ struct ContentView: View {
         } message: {
             Text(app.errorMessage ?? "")
         }
-        .onChange(of: app.recording.lastMeeting?.id) { _, id in
-            guard id != nil else { return }
+        .onChange(of: app.recording.autoDismissToken) { _, _ in
+            guard showRecording else { return }
             showRecording = false
         }
     }
@@ -79,7 +80,6 @@ private struct WelcomeView: View {
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.indigo)
             .controlSize(.large)
-            .keyboardShortcut("r", modifiers: [.command])
 
             HStack(spacing: 10) {
                 featureChip("On-device ASR", "cpu")
@@ -199,7 +199,7 @@ private struct MeetingSidebar: View {
                 Text(app.queue.stage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("Elapsed \(timeString(app.queue.elapsed)) · one heavy job at a time")
+                Text("Elapsed \(Format.elapsed(app.queue.elapsed)) · one heavy job at a time")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             } else if let error = app.queue.errorMessage {
@@ -224,10 +224,6 @@ private struct MeetingSidebar: View {
             }
         }
         .padding(10)
-    }
-
-    private func timeString(_ seconds: TimeInterval) -> String {
-        String(format: "%02d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 }
 
@@ -271,13 +267,6 @@ private struct MeetingRow: View {
     }
 
     private var statusColor: Color {
-        switch meeting.processingStatus {
-        case "exported": return AppTheme.mint
-        case "summarized": return AppTheme.cyan
-        case "diarized": return AppTheme.indigo
-        case "transcribed": return AppTheme.violet
-        case "failed": return AppTheme.coral
-        default: return .secondary
-        }
+        AppTheme.statusColor(for: meeting.processingStatus)
     }
 }

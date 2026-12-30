@@ -139,6 +139,10 @@ public final class RecordingSession: @unchecked Sendable {
         self.continuation = streamContinuation
     }
 
+    deinit {
+        continuation.finish()
+    }
+
     public func start(
         title: String,
         liveAudio: LiveAudioHandler? = nil
@@ -235,25 +239,14 @@ public final class RecordingSession: @unchecked Sendable {
             )
             withStateLock { self.micCapture = mic }
 
-            let system: any AudioCapturing
-            do {
-                system = try systemFactory(
-                    meetingDirectory.appendingPathComponent(TrackKind.system.fileName),
-                    systemCallbacks
-                )
-                withStateLock { self.systemCapture = system }
-            } catch {
-                try? mic.finish()
-                throw error
-            }
+            let system = try systemFactory(
+                meetingDirectory.appendingPathComponent(TrackKind.system.fileName),
+                systemCallbacks
+            )
+            withStateLock { self.systemCapture = system }
 
             try mic.start()
-            do {
-                try system.start()
-            } catch {
-                mic.stop()
-                throw error
-            }
+            try system.start()
 
             var active = initial
             active.updatedAt = Date()
@@ -373,10 +366,10 @@ public final class RecordingSession: @unchecked Sendable {
     }
 
     private func cleanupAfterFailedStart(errorMessage: String) {
+        Log.error(.capture, "recording start failed: \(errorMessage)")
         lock.lock()
         let mic = micCapture
         let system = systemCapture
-        let meeting = meeting
         let meetingDirectory = directory
         lock.unlock()
 
@@ -384,26 +377,19 @@ public final class RecordingSession: @unchecked Sendable {
         system?.stop()
         powerAssertion.end()
 
-        var failedMeeting = meeting
-        if var failedMeetingValue = failedMeeting, let meetingDirectory {
-            failedMeetingValue.status = .failed
-            failedMeetingValue.updatedAt = Date()
-            failedMeetingValue.error = errorMessage
-            failedMeetingValue.tracks = buildTracks(mic: mic, system: system)
-            failedMeetingValue.durationSeconds = failedMeetingValue.tracks.map(\.durationSeconds).max() ?? 0
-            try? MeetingMetadataStore.write(failedMeetingValue, to: meetingDirectory)
-            failedMeeting = failedMeetingValue
+        try? mic?.finish()
+        try? system?.finish()
+
+        if let meetingDirectory {
+            try? FileManager.default.removeItem(at: meetingDirectory)
         }
 
         lock.lock()
-        self.meeting = failedMeeting
+        self.meeting = nil
         self.micCapture = nil
         self.systemCapture = nil
         self.directory = nil
         lock.unlock()
-
-        try? mic?.finish()
-        try? system?.finish()
     }
 
     private func buildTracks(

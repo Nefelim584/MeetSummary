@@ -6,14 +6,13 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     private let inputFormat: AVAudioFormat
     private let outputFormat: AVAudioFormat
     private let converter: AVAudioConverter
-    private let writer: WAVFileWriter
+    private let writer: QueuedWAVWriter
     private let levelHandler: @Sendable (Float) -> Void
     private let interruptionHandler: @Sendable (String) -> Void
     private let samplesHandler: (@Sendable ([Float]) -> Void)?
     private let lock = NSLock()
 
     private var firstHostTimeValue: UInt64?
-    private var lastError: Error?
     private var running = false
     private var observer: NSObjectProtocol?
 
@@ -57,7 +56,7 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         self.inputFormat = inputFormat
         self.outputFormat = outputFormat
         self.converter = converter
-        self.writer = try WAVFileWriter(url: url, sampleRate: 48_000, channelCount: 1)
+        self.writer = try QueuedWAVWriter(url: url, sampleRate: 48_000, channelCount: 1, label: "mic")
         self.levelHandler = levelHandler
         self.interruptionHandler = interruptionHandler
         self.samplesHandler = samplesHandler
@@ -116,16 +115,17 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     }
 
     func finish() throws {
-        try writer.finish()
-        lock.lock()
-        let error = lastError
-        lock.unlock()
-        if let error {
+        do {
+            try writer.finish()
+        } catch let error as AudioCaptureError {
+            throw error
+        } catch {
             throw AudioCaptureError.captureFailed(error.localizedDescription)
         }
     }
 
     private func handle(buffer: AVAudioPCMBuffer, when: AVAudioTime) {
+        guard lock.withLock({ running }) else { return }
         setFirstHostTimeIfNeeded(when.hostTime != 0 ? when.hostTime : HostTime.now())
 
         guard buffer.frameLength > 0 else { return }
@@ -149,7 +149,9 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         }
 
         if status == .error || conversionError != nil {
-            record(error: conversionError ?? AudioCaptureError.captureFailed("microphone conversion failed"))
+            writer.recordExternalError(
+                conversionError ?? AudioCaptureError.captureFailed("microphone conversion failed")
+            )
             return
         }
 
@@ -167,14 +169,9 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             pcm[index] = Self.int16(channel[index])
         }
 
-        do {
-            try pcm.withUnsafeBufferPointer { samples in
-                guard let baseAddress = samples.baseAddress else { return }
-                try writer.write(baseAddress, frameCount: frameCount)
-            }
-        } catch {
-            record(error: error)
-        }
+        // Re-check running before handing off so late tap callbacks after stop() are dropped.
+        guard lock.withLock({ running }) else { return }
+        writer.enqueue(pcm, frameCount: frameCount)
     }
 
     private func setFirstHostTimeIfNeeded(_ hostTime: UInt64) {
@@ -183,15 +180,6 @@ final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             firstHostTimeValue = hostTime
         }
         lock.unlock()
-    }
-
-    private func record(error: Error) {
-        lock.lock()
-        if lastError == nil {
-            lastError = error
-        }
-        lock.unlock()
-        Log.error(.capture, "microphone capture error: \(error.localizedDescription)")
     }
 
     private static func int16(_ sample: Float) -> Int16 {

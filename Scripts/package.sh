@@ -60,10 +60,24 @@ xcodebuild \
 
 codesign --verify --deep --strict --verbose=2 "$APP"
 
+if [[ "$NOTARIZE" == "1" ]]; then
+  echo "Submitting app archive to notarytool..."
+  ditto -c -k --keepParent "$APP" "$ZIP"
+  xcrun notarytool submit "$ZIP" \
+    --keychain-profile "$MEETSUM_NOTARY_PROFILE" \
+    --wait
+  xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+
+  rm -f "$ZIP"
+  ditto -c -k --keepParent "$APP" "$ZIP"
+else
+  ditto -c -k --keepParent "$APP" "$ZIP"
+fi
+
 ditto "$APP" "$DIST/dmg/MeetSummary.app"
 ln -s /Applications "$DIST/dmg/Applications"
 hdiutil create -volname "MeetSummary" -srcfolder "$DIST/dmg" -ov -format UDZO "$DMG" >/dev/null
-ditto -c -k --keepParent "$APP" "$ZIP"
 
 if [[ "$NOTARIZE" == "1" ]]; then
   echo "Submitting $DMG to notarytool..."

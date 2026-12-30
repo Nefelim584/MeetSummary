@@ -66,11 +66,20 @@ struct TranscribeCommand: AsyncParsableCommand {
             let progress: @Sendable (String) -> Void = { message in
                 CLIOutput.printProgress(message)
             }
+            var retainTracks: Set<TrackKind> = []
+            if (diarize || diarizeMic) && !oneToOne {
+                retainTracks.insert(.system)
+                if diarizeMic {
+                    retainTracks.insert(.mic)
+                }
+            }
+
             let service = TranscriptionService(paths: config.paths)
             let result = try await service.transcribe(
                 meeting: meeting,
                 tracks: track.kinds,
                 force: force,
+                retainAudioTracks: retainTracks,
                 progress: progress
             )
 
@@ -85,6 +94,7 @@ struct TranscribeCommand: AsyncParsableCommand {
                         diarizeMic: diarizeMic,
                         oneToOne: oneToOne
                     ),
+                    preloadedAudio: result.retainedAudio,
                     progress: progress
                 )
                 transcript = diarization?.transcript ?? transcript
