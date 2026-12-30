@@ -221,6 +221,57 @@ struct DiarizationServiceTests {
         #expect(await fake.unloadCalls == 1)
         #expect(await service.hasLoadedEngine == false)
     }
+
+    @Test func recomputesTopLevelWarningsOnReDiarizationAndReusesPreloadedAudio() async throws {
+        let convertCounter = ConvertCounter()
+        let emptyFake = FakeDiarizationEngine(turns: [])
+        var fixture = try makeFixture(fake: emptyFake)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.dependencies.convertAudio = { _ in
+            convertCounter.increment()
+            return [Float](repeating: 0, count: 1_600)
+        }
+
+        // Inject a stale top-level echo warning even though mic and system words differ.
+        fixture.transcript.warnings = [
+            TranscriptWarning(kind: .echoSuspected, message: "stale echo"),
+        ]
+
+        let emptyService = DiarizationService(dependencies: fixture.dependencies)
+        let first = try await emptyService.diarize(
+            meeting: fixture.meeting,
+            transcript: fixture.transcript,
+            options: DiarizationOptions(),
+            preloadedAudio: [.system: [Float](repeating: 0.1, count: 1_600)]
+        )
+
+        // Preloaded audio avoided re-decoding system.wav; stale echo warning was dropped;
+        // fresh track-level `.speakerUncertain` warning surfaced in top-level `warnings`.
+        #expect(convertCounter.value == 0)
+        #expect(!first.transcript.warnings.contains { $0.kind == .echoSuspected })
+        #expect(first.transcript.warnings.contains { $0.kind == .speakerUncertain })
+
+        // Re-diarize with valid turns -> stale `.speakerUncertain` warning disappears cleanly.
+        let cleanFake = FakeDiarizationEngine(turns: fixtureTurns)
+        fixture.dependencies.makeEngine = { cleanFake }
+        let cleanService = DiarizationService(dependencies: fixture.dependencies)
+        let second = try await cleanService.diarize(
+            meeting: fixture.meeting,
+            transcript: first.transcript,
+            options: DiarizationOptions(),
+            preloadedAudio: [.system: [Float](repeating: 0.1, count: 1_600)]
+        )
+        #expect(convertCounter.value == 0)
+        #expect(!second.transcript.warnings.contains { $0.kind == .speakerUncertain })
+    }
+}
+
+private final class ConvertCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }
 
 private actor FakeDiarizationEngine: DiarizationEngine {

@@ -486,23 +486,28 @@ final class AppModel {
 
         queue.update(stage: "Transcribing…", progress: 0.1)
         Log.info(.app, "processing meeting \(meetingID.uuidString): transcription")
-        let transcription = try await TranscriptionService(paths: config.paths).transcribe(
-            meeting: meeting,
-            tracks: Set(TrackKind.allCases),
-            force: false,
-            progress: progress
-        )
-        try Task.checkCancellation()
-        try? library.refresh(meeting: meeting)
+        let diarization: DiarizationOutcome
+        do {
+            let transcription = try await TranscriptionService(paths: config.paths).transcribe(
+                meeting: meeting,
+                tracks: Set(TrackKind.allCases),
+                force: false,
+                retainAudioTracks: [.system],
+                progress: progress
+            )
+            try Task.checkCancellation()
+            try? library.refresh(meeting: meeting)
 
-        queue.update(stage: "Diarizing…", progress: 0.5)
-        Log.info(.app, "processing meeting \(meetingID.uuidString): diarization")
-        let diarization = try await DiarizationService(paths: config.paths).diarize(
-            meeting: meeting,
-            transcript: transcription.transcript,
-            options: DiarizationOptions(),
-            progress: progress
-        )
+            queue.update(stage: "Diarizing…", progress: 0.5)
+            Log.info(.app, "processing meeting \(meetingID.uuidString): diarization")
+            diarization = try await DiarizationService(paths: config.paths).diarize(
+                meeting: meeting,
+                transcript: transcription.transcript,
+                options: DiarizationOptions(),
+                preloadedAudio: transcription.retainedAudio,
+                progress: progress
+            )
+        }
         try Task.checkCancellation()
         try? library.refresh(meeting: meeting)
 

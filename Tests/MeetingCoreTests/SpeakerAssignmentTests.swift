@@ -118,6 +118,120 @@ struct SpeakerAssignmentTests {
         #expect(labeled.segments[0].words.allSatisfy { $0.speakerConfidence == 1 })
         #expect(labeled.segments[0].words.allSatisfy { $0.overlapRatio == 0 })
     }
+
+    @Test func breaksEqualOverlapAndDistanceTiesDeterministically() {
+        let track = makeTrack(words: [makeWord("tie", 1.0, 2.0)])
+        let turnsForward = [
+            makeTurn("spk_0", 1.0, 1.5),
+            makeTurn("spk_1", 1.5, 2.0),
+        ]
+        let turnsReversed = [
+            makeTurn("spk_1", 1.5, 2.0),
+            makeTurn("spk_0", 1.0, 1.5),
+        ]
+
+        for _ in 0..<25 {
+            let a = SpeakerAssigner.assign(track, turns: turnsForward, fallbackSpeaker: "fallback")
+            let b = SpeakerAssigner.assign(track, turns: turnsReversed, fallbackSpeaker: "fallback")
+            #expect(a.segments[0].speaker == "spk_0")
+            #expect(b.segments[0].speaker == "spk_0")
+        }
+
+        // Equal gap distance: 1.0s to left ("spk_1" ends at 2.0) and 1.0s to right ("spk_0" starts at 5.0).
+        let gapTrack = makeTrack(words: [makeWord("mid", 3.0, 4.0)])
+        let gapTurns = [
+            makeTurn("spk_1", 1.0, 2.0),
+            makeTurn("spk_0", 5.0, 6.0),
+        ]
+        let assignedGap = SpeakerAssigner.assign(gapTrack, turns: gapTurns, fallbackSpeaker: "fallback")
+        #expect(assignedGap.segments[0].speaker == "spk_0")
+    }
+
+    @Test func preservesSegmentsWithoutWords() {
+        let emptySegment = TranscriptSegment(
+            id: "system-0",
+            startTime: 1.0,
+            endTime: 2.0,
+            text: "unaligned fallback text",
+            confidence: 0.85,
+            words: [],
+            warnings: [
+                TranscriptWarning(
+                    kind: .missingTimestamps,
+                    message: "chunk had no token timings",
+                    segmentID: "system-0"
+                ),
+            ]
+        )
+        let track = TrackTranscript(
+            kind: .system,
+            startOffsetSeconds: 0,
+            durationSeconds: 10,
+            language: "en",
+            segments: [emptySegment],
+            warnings: [],
+            cached: false,
+            metadata: ASRMetadata(
+                engine: "parakeet-tdt-0.6b-v3",
+                modelVersion: "v3",
+                modelPath: "/tmp/models",
+                sampleRate: 16_000,
+                language: "en",
+                languageSource: "NaturalLanguage",
+                chunkCount: 1
+            )
+        )
+        let assigned = SpeakerAssigner.assign(
+            track,
+            turns: [makeTurn("spk_0", 0.8, 2.2)],
+            fallbackSpeaker: "fallback"
+        )
+        #expect(assigned.segments.count == 1)
+        #expect(assigned.segments[0].text == "unaligned fallback text")
+        #expect(assigned.segments[0].speaker == "spk_0")
+        #expect(assigned.segments[0].words.isEmpty)
+        #expect(assigned.segments[0].warnings.contains { $0.kind == .missingTimestamps })
+    }
+
+    @Test func reDiarizationClearsStaleWarningsAndRewritesSegmentIDs() {
+        let staleSegment = TranscriptSegment(
+            id: "system-0",
+            startTime: 1.0,
+            endTime: 2.9,
+            text: "hello world",
+            confidence: 0.4,
+            words: [
+                TranscriptWord(id: "w0", text: "hello", startTime: 1.0, endTime: 1.4, confidence: 0.4),
+                TranscriptWord(id: "w1", text: "world", startTime: 2.0, endTime: 2.4, confidence: 0.4),
+            ],
+            warnings: [
+                TranscriptWarning(kind: .lowConfidence, message: "low confidence", segmentID: "system-0"),
+                TranscriptWarning(kind: .speakerUncertain, message: "stale uncertain", segmentID: "system-0"),
+                TranscriptWarning(kind: .speakerOverlap, message: "stale overlap", segmentID: "system-0"),
+            ]
+        )
+        var track = makeTrack(words: [])
+        track.segments = [staleSegment]
+
+        let cleanTurns = [
+            makeTurn("spk_0", 0.8, 1.6),
+            makeTurn("spk_1", 1.8, 2.6),
+        ]
+        let first = SpeakerAssigner.assign(track, turns: cleanTurns, fallbackSpeaker: "spk_0")
+        let second = SpeakerAssigner.assign(first, turns: cleanTurns, fallbackSpeaker: "spk_0")
+
+        #expect(first.segments.count == 2)
+        #expect(first == second) // idempotent on re-diarization
+
+        for (index, segment) in first.segments.enumerated() {
+            #expect(segment.id == "system-\(index)")
+            #expect(!segment.warnings.contains { $0.kind == .speakerUncertain })
+            #expect(!segment.warnings.contains { $0.kind == .speakerOverlap })
+            let lowConf = segment.warnings.filter { $0.kind == .lowConfidence }
+            #expect(lowConf.count == 1)
+            #expect(lowConf.first?.segmentID == "system-\(index)")
+        }
+    }
 }
 
 private func makeWord(

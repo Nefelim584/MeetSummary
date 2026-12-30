@@ -55,6 +55,51 @@ struct EchoDetectorTests {
 
         #expect(!EchoDetector.suspectsEcho(mic: mic, system: system))
     }
+
+    @Test func handlesFiveThousandWordTracksInLinearTime() {
+        let count = 5_000
+        let systemWords = (0..<count).map { index in
+            TranscriptWord(
+                id: "s\(index)",
+                text: "Word\(index % 400),",
+                startTime: Double(index) * 0.25,
+                endTime: Double(index) * 0.25 + 0.2,
+                confidence: 0.9
+            )
+        }
+        // Echo shifted by +0.2 s (well within 1.5 s window).
+        let echoMicWords = (0..<count).map { index in
+            TranscriptWord(
+                id: "m\(index)",
+                text: "word\(index % 400)",
+                startTime: Double(index) * 0.25 + 0.2,
+                endTime: Double(index) * 0.25 + 0.4,
+                confidence: 0.9
+            )
+        }
+        // Disjoint speech on mic.
+        let cleanMicWords = (0..<count).map { index in
+            TranscriptWord(
+                id: "c\(index)",
+                text: "other\(index % 400)",
+                startTime: Double(index) * 0.25,
+                endTime: Double(index) * 0.25 + 0.2,
+                confidence: 0.9
+            )
+        }
+
+        let system = makeTrack(kind: .system, words: systemWords)
+        let echoMic = makeTrack(kind: .mic, words: echoMicWords)
+        let cleanMic = makeTrack(kind: .mic, words: cleanMicWords)
+
+        let started = Date()
+        #expect(EchoDetector.suspectsEcho(mic: echoMic, system: system))
+        #expect(!EchoDetector.suspectsEcho(mic: cleanMic, system: system))
+        let elapsed = Date().timeIntervalSince(started)
+
+        // Two-pointer O(W_mic + W_sys) sweep should finish well under 0.5 s even in Debug.
+        #expect(elapsed < 0.5)
+    }
 }
 
 private func makeTrack(kind: TrackKind, words: [TranscriptWord]) -> TrackTranscript {

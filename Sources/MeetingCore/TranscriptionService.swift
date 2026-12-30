@@ -4,10 +4,18 @@ import Foundation
 public struct TranscriptionResult: Sendable {
     public let transcript: Transcript
     public let transcriptURL: URL
+    /// Optional 16 kHz mono PCM retained for immediate downstream diarization so the WAV
+    /// is not decoded and resampled twice. Empty unless requested via `retainAudioTracks`.
+    public let retainedAudio: [TrackKind: [Float]]
 
-    public init(transcript: Transcript, transcriptURL: URL) {
+    public init(
+        transcript: Transcript,
+        transcriptURL: URL,
+        retainedAudio: [TrackKind: [Float]] = [:]
+    ) {
         self.transcript = transcript
         self.transcriptURL = transcriptURL
+        self.retainedAudio = retainedAudio
     }
 }
 
@@ -120,6 +128,7 @@ public actor TranscriptionService {
         meeting: MeetingMetadata,
         tracks requestedTracks: Set<TrackKind> = Set(TrackKind.allCases),
         force: Bool = false,
+        retainAudioTracks: Set<TrackKind> = [],
         progress: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> TranscriptionResult {
         let wallStart = Date()
@@ -140,6 +149,7 @@ public actor TranscriptionService {
         var resultTracks: [TrackTranscript] = []
         var cachedSystemHash: String?
         var cachedSystemSamples: [Float]?
+        var retainedAudio: [TrackKind: [Float]] = [:]
 
         do {
             for kind in [TrackKind.mic, .system] {
@@ -257,6 +267,7 @@ public actor TranscriptionService {
                         preloadedSamples: preloadedSamples,
                         referenceSamples: referenceSamples,
                         referenceOffsetSeconds: referenceContext?.track.startOffsetSeconds,
+                        retainProcessedSamples: retainAudioTracks.contains(kind),
                         cacheKey: key,
                         engine: engine,
                         segmenter: segmenter,
@@ -264,6 +275,16 @@ public actor TranscriptionService {
                     )
                     processingSeconds += trackResult.processingSeconds
                     resultTracks.append(trackResult.transcript)
+                    if let kept = trackResult.processedSamples {
+                        retainedAudio[kind] = kept
+                    }
+                    // Release cached system PCM as soon as it is no longer needed for `.system` ASR.
+                    if kind == .system || !requestedTracks.contains(.system) {
+                        if retainAudioTracks.contains(.system), let cachedSystemSamples, retainedAudio[.system] == nil {
+                            retainedAudio[.system] = cachedSystemSamples
+                        }
+                        cachedSystemSamples = nil
+                    }
                 } else if let preserved = existing?.track(kind) {
                     resultTracks.append(preserved)
                 }
@@ -301,7 +322,11 @@ public actor TranscriptionService {
             progress("Transcript written to \(transcriptURL.path)")
 
             await unloadResources()
-            return TranscriptionResult(transcript: transcript, transcriptURL: transcriptURL)
+            return TranscriptionResult(
+                transcript: transcript,
+                transcriptURL: transcriptURL,
+                retainedAudio: retainedAudio
+            )
         } catch {
             await unloadResources()
             throw error
@@ -323,6 +348,7 @@ public actor TranscriptionService {
         preloadedSamples: [Float]?,
         referenceSamples: [Float]?,
         referenceOffsetSeconds: TimeInterval?,
+        retainProcessedSamples: Bool,
         cacheKey: String,
         engine: any ASREngine,
         segmenter: any SpeechSegmenting,
@@ -535,7 +561,8 @@ public actor TranscriptionService {
         writeCache(transcript, key: cacheKey)
         return TrackTranscription(
             transcript: transcript,
-            processingSeconds: processingSeconds
+            processingSeconds: processingSeconds,
+            processedSamples: retainProcessedSamples ? samples : nil
         )
     }
 
@@ -614,6 +641,7 @@ public actor TranscriptionService {
 private struct TrackTranscription {
     let transcript: TrackTranscript
     let processingSeconds: TimeInterval
+    let processedSamples: [Float]?
 }
 
 private struct EchoReferenceContext {

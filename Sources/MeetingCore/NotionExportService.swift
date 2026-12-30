@@ -21,6 +21,7 @@ public struct NotionExportService: Sendable {
         guard config.isConfigured else {
             throw NotionExportError.notConfigured
         }
+        try Task.checkCancellation()
 
         let blocks = NotionBlockBuilder.blocks(
             meeting: meeting,
@@ -33,19 +34,31 @@ public struct NotionExportService: Sendable {
             title: meeting.title,
             children: batches.first ?? []
         )
-
-        var appended = 0
-        for batch in batches.dropFirst() {
-            try await append(pageID: page.id, children: batch)
-            appended += 1
-            if config.requestDelayNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: config.requestDelayNanoseconds)
-            }
-        }
-
         guard let url = URL(string: page.url) else {
             throw NotionExportError.invalidResponse
         }
+
+        var appended = 0
+        for batch in batches.dropFirst() {
+            try Task.checkCancellation()
+            if config.requestDelayNanoseconds > 0 {
+                try await Task.sleep(nanoseconds: config.requestDelayNanoseconds)
+            }
+            try Task.checkCancellation()
+            do {
+                try await append(pageID: page.id, children: batch)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw NotionExportError.partialFailure(
+                    pageURL: url,
+                    appendedBatches: appended,
+                    message: error.localizedDescription
+                )
+            }
+            appended += 1
+        }
+
         return NotionExportResult(
             pageID: page.id,
             url: url,
@@ -66,8 +79,7 @@ public struct NotionExportService: Sendable {
         )
         request.httpBody = try encode(body)
 
-        let (data, status) = try await transport.send(request)
-        try validate(data: data, status: status)
+        let data = try await sendWithRetry(request)
         return try decode(NotionPageResponse.self, from: data)
     }
 
@@ -77,9 +89,30 @@ public struct NotionExportService: Sendable {
             method: "PATCH"
         )
         request.httpBody = try encode(NotionChildrenRequest(children: children))
+        _ = try await sendWithRetry(request)
+    }
 
-        let (data, status) = try await transport.send(request)
-        try validate(data: data, status: status)
+    private func sendWithRetry(_ request: URLRequest) async throws -> Data {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            let response = try await transport.sendWithHeaders(request)
+            if response.statusCode == 429 && attempt < config.maxRateLimitRetries {
+                let fallbackSeconds = max(
+                    Double(config.requestDelayNanoseconds) / 1_000_000_000.0,
+                    0.5
+                ) * pow(2.0, Double(attempt))
+                let rawDelay = response.retryAfterSeconds ?? fallbackSeconds
+                let delaySeconds = min(max(0, rawDelay), config.maxRetryAfterSeconds)
+                if delaySeconds > 0 {
+                    try await Task.sleep(nanoseconds: UInt64((delaySeconds * 1_000_000_000).rounded()))
+                }
+                attempt += 1
+                continue
+            }
+            try validate(data: response.data, status: response.statusCode)
+            return response.data
+        }
     }
 
     private func makeRequest(path: String, method: String) -> URLRequest {

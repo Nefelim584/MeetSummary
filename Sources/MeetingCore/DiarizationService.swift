@@ -107,6 +107,7 @@ public actor DiarizationService {
         meeting: MeetingMetadata,
         transcript: Transcript,
         options: DiarizationOptions,
+        preloadedAudio: [TrackKind: [Float]] = [:],
         progress: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> DiarizationOutcome {
         if options.oneToOne && options.diarizeMic {
@@ -154,6 +155,7 @@ public actor DiarizationService {
                             track,
                             meeting: meeting,
                             engine: diarizationEngine,
+                            preloadedAudio: preloadedAudio,
                             prefix: "mic_spk_",
                             fallbackSpeaker: "mic_spk_0",
                             progress: progress
@@ -192,6 +194,7 @@ public actor DiarizationService {
                             track,
                             meeting: meeting,
                             engine: diarizationEngine,
+                            preloadedAudio: preloadedAudio,
                             prefix: "spk_",
                             fallbackSpeaker: "spk_0",
                             progress: progress
@@ -211,17 +214,20 @@ public actor DiarizationService {
             updated.tracks = updatedTracks
             updated.speakerStats = SpeakerStatsBuilder.stats(from: updated)
 
+            // Recompute top-level warnings cleanly from updated tracks + echo detection so
+            // re-diarization never leaves stale or duplicated warnings behind.
+            var combinedWarnings = updatedTracks.flatMap(\.warnings)
             let mic = updated.track(.mic)
             let system = updated.track(.system)
-            if EchoDetector.suspectsEcho(mic: mic, system: system),
-               !updated.warnings.contains(where: { $0.kind == .echoSuspected }) {
-                updated.warnings.append(
+            if EchoDetector.suspectsEcho(mic: mic, system: system) {
+                combinedWarnings.append(
                     TranscriptWarning(
                         kind: .echoSuspected,
                         message: "microphone track appears to contain duplicated system audio"
                     )
                 )
             }
+            updated.warnings = combinedWarnings
 
             let uniqueSpeakers = deduplicate(newSpeakers)
             let existing = SpeakerStore.loadIfPresent(from: directory)
@@ -264,6 +270,7 @@ public actor DiarizationService {
         _ track: TrackTranscript,
         meeting: MeetingMetadata,
         engine: (any DiarizationEngine)?,
+        preloadedAudio: [TrackKind: [Float]],
         prefix: String,
         fallbackSpeaker: String,
         progress: @escaping @Sendable (String) -> Void
@@ -274,37 +281,49 @@ public actor DiarizationService {
         guard let meetingTrack = meeting.track(track.kind) else {
             throw DiarizationServiceError.trackMissing(track.kind)
         }
-        let audioURL = URL(fileURLWithPath: meeting.directory, isDirectory: true)
-            .appendingPathComponent(meetingTrack.fileName)
-        guard FileManager.default.fileExists(atPath: audioURL.path) else {
-            throw DiarizationServiceError.audioMissing(audioURL.path)
-        }
 
         progress("Diarizing \(track.kind.displayName)...")
         var samples: [Float]
-        do {
-            samples = try dependencies.convertAudio(audioURL)
-        } catch {
-            throw DiarizationServiceError.invalidAudio(error.localizedDescription)
-        }
-        guard !samples.isEmpty else {
-            throw DiarizationServiceError.invalidAudio("empty audio track")
-        }
+        if let cached = preloadedAudio[track.kind], !cached.isEmpty {
+            // Reuse 16 kHz mono samples decoded (and for `.mic`, echo-cancelled) during ASR
+            // instead of decoding and resampling the entire WAV a second time.
+            samples = cached
+        } else {
+            let audioURL = URL(fileURLWithPath: meeting.directory, isDirectory: true)
+                .appendingPathComponent(meetingTrack.fileName)
+            guard FileManager.default.fileExists(atPath: audioURL.path) else {
+                throw DiarizationServiceError.audioMissing(audioURL.path)
+            }
+            do {
+                samples = try dependencies.convertAudio(audioURL)
+            } catch {
+                throw DiarizationServiceError.invalidAudio(error.localizedDescription)
+            }
+            guard !samples.isEmpty else {
+                throw DiarizationServiceError.invalidAudio("empty audio track")
+            }
 
-        if track.kind == .mic, let systemTrack = meeting.track(.system) {
-            let systemURL = URL(fileURLWithPath: meeting.directory, isDirectory: true)
-                .appendingPathComponent(systemTrack.fileName)
-            if FileManager.default.fileExists(atPath: systemURL.path),
-               let refSamples = try? dependencies.convertAudio(systemURL),
-               !refSamples.isEmpty {
-                let aec = AcousticEchoCanceller.cancelEcho(
-                    mic: samples,
-                    reference: refSamples,
-                    micOffsetSeconds: meetingTrack.startOffsetSeconds,
-                    referenceOffsetSeconds: systemTrack.startOffsetSeconds,
-                    sampleRate: Double(ASRModelInfo.sampleRate)
-                )
-                samples = aec.samples
+            if track.kind == .mic, let systemTrack = meeting.track(.system) {
+                let refSamples: [Float]?
+                if let cachedSystem = preloadedAudio[.system], !cachedSystem.isEmpty {
+                    refSamples = cachedSystem
+                } else {
+                    let systemURL = URL(fileURLWithPath: meeting.directory, isDirectory: true)
+                        .appendingPathComponent(systemTrack.fileName)
+                    refSamples = FileManager.default.fileExists(atPath: systemURL.path)
+                        ? (try? dependencies.convertAudio(systemURL))
+                        : nil
+                }
+                if let refSamples, !refSamples.isEmpty {
+                    let aec = AcousticEchoCanceller.cancelEcho(
+                        mic: samples,
+                        reference: refSamples,
+                        micOffsetSeconds: meetingTrack.startOffsetSeconds,
+                        referenceOffsetSeconds: systemTrack.startOffsetSeconds,
+                        sampleRate: Double(ASRModelInfo.sampleRate)
+                    )
+                    samples = aec.samples
+                }
             }
         }
 

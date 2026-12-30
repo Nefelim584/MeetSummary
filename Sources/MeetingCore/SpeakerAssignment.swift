@@ -4,11 +4,17 @@ enum SpeakerAssigner {
     /// Fixed label for microphone (me) or the 1:1 fast path (them).
     static func labelFixed(_ track: TrackTranscript, speaker: String) -> TrackTranscript {
         var updated = track
+        updated.warnings = track.warnings.filter {
+            $0.kind != .speakerUncertain && $0.kind != .speakerOverlap
+        }
         updated.segments = track.segments.map { segment in
             var segment = segment
             segment.speaker = speaker
             segment.speakerConfidence = 1
             segment.overlapRatio = 0
+            segment.warnings = segment.warnings.filter {
+                $0.kind != .speakerUncertain && $0.kind != .speakerOverlap
+            }
             segment.words = segment.words.map { word in
                 var word = word
                 word.speaker = speaker
@@ -27,22 +33,70 @@ enum SpeakerAssigner {
         fallbackSpeaker: String
     ) -> TrackTranscript {
         let offset = track.startOffsetSeconds
-        let meetingTurns = turns.map {
-            DiarizationTurn(
-                speakerID: $0.speakerID,
-                startTime: $0.startTime + offset,
-                endTime: $0.endTime + offset,
-                confidence: $0.confidence
-            )
-        }
+        let meetingTurns = turns
+            .map {
+                DiarizationTurn(
+                    speakerID: $0.speakerID,
+                    startTime: $0.startTime + offset,
+                    endTime: $0.endTime + offset,
+                    confidence: $0.confidence
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.startTime != rhs.startTime { return lhs.startTime < rhs.startTime }
+                if lhs.endTime != rhs.endTime { return lhs.endTime < rhs.endTime }
+                return lhs.speakerID < rhs.speakerID
+            }
 
         var updated = track
+        updated.warnings = track.warnings.filter {
+            $0.kind != .speakerUncertain && $0.kind != .speakerOverlap
+        }
+
+        var sweep = TurnSweep(turns: meetingTurns, fallbackSpeaker: fallbackSpeaker)
         var segments: [TranscriptSegment] = []
         var segmentCounter = 0
 
         for original in track.segments {
+            let baseWarnings = original.warnings.filter {
+                $0.kind != .speakerUncertain && $0.kind != .speakerOverlap
+            }
+
+            // Preserve segments that have no word-level timestamps by assigning using the
+            // segment's own [startTime, endTime] span instead of dropping them.
+            if original.words.isEmpty {
+                let id = "\(track.kind.rawValue)-\(segmentCounter)"
+                segmentCounter += 1
+
+                let assignment = sweep.assign(
+                    startTime: original.startTime,
+                    endTime: max(original.startTime, original.endTime)
+                )
+                let warnings = buildSegmentWarnings(
+                    base: baseWarnings,
+                    segmentID: id,
+                    confidence: original.confidence,
+                    speakerConfidence: assignment.confidence,
+                    overlap: assignment.overlap
+                )
+                segments.append(
+                    TranscriptSegment(
+                        id: id,
+                        startTime: original.startTime,
+                        endTime: original.endTime,
+                        text: original.text,
+                        confidence: original.confidence,
+                        words: [],
+                        warnings: warnings,
+                        speaker: assignment.speaker,
+                        speakerConfidence: assignment.confidence,
+                        overlapRatio: assignment.overlap
+                    )
+                )
+                continue
+            }
+
             var run: [TranscriptWord] = []
-            let originalWarnings = original.warnings
 
             func flush() {
                 guard let first = run.first, let last = run.last else {
@@ -65,35 +119,13 @@ enum SpeakerAssigner {
                     return word
                 }
 
-                var warnings = originalWarnings
-                if confidence < 0.5, !warnings.contains(where: { $0.kind == .lowConfidence }) {
-                    warnings.append(
-                        TranscriptWarning(
-                            kind: .lowConfidence,
-                            message: "low confidence \(format(confidence))",
-                            segmentID: id
-                        )
-                    )
-                }
-                if speakerConfidence < 0.5,
-                   !warnings.contains(where: { $0.kind == .speakerUncertain }) {
-                    warnings.append(
-                        TranscriptWarning(
-                            kind: .speakerUncertain,
-                            message: "uncertain speaker assignment",
-                            segmentID: id
-                        )
-                    )
-                }
-                if overlap > 0.2, !warnings.contains(where: { $0.kind == .speakerOverlap }) {
-                    warnings.append(
-                        TranscriptWarning(
-                            kind: .speakerOverlap,
-                            message: "overlapping speech \(format(overlap))",
-                            segmentID: id
-                        )
-                    )
-                }
+                let warnings = buildSegmentWarnings(
+                    base: baseWarnings,
+                    segmentID: id,
+                    confidence: confidence,
+                    speakerConfidence: speakerConfidence,
+                    overlap: overlap
+                )
 
                 segments.append(
                     TranscriptSegment(
@@ -113,10 +145,9 @@ enum SpeakerAssigner {
             }
 
             for word in original.words {
-                let assignment = assignWord(
-                    word,
-                    turns: meetingTurns,
-                    fallbackSpeaker: fallbackSpeaker
+                let assignment = sweep.assign(
+                    startTime: word.startTime,
+                    endTime: word.endTime
                 )
                 var assigned = word
                 assigned.speaker = assignment.speaker
@@ -135,57 +166,49 @@ enum SpeakerAssigner {
         return updated
     }
 
-    private static func assignWord(
-        _ word: TranscriptWord,
-        turns: [DiarizationTurn],
-        fallbackSpeaker: String
-    ) -> (speaker: String, confidence: Float, overlap: Float) {
-        let duration = max(0.001, word.endTime - word.startTime)
-        guard !turns.isEmpty else {
-            return (fallbackSpeaker, 0.1, 0)
-        }
-
-        var overlaps: [String: TimeInterval] = [:]
-        var qualities: [String: Float] = [:]
-        for turn in turns {
-            let overlap = max(
-                0,
-                min(word.endTime, turn.endTime) - max(word.startTime, turn.startTime)
-            )
-            if overlap > 0 {
-                overlaps[turn.speakerID, default: 0] += overlap
-                qualities[turn.speakerID] = max(
-                    qualities[turn.speakerID] ?? 0,
-                    turn.confidence
-                )
+    private static func buildSegmentWarnings(
+        base: [TranscriptWarning],
+        segmentID: String,
+        confidence: Float,
+        speakerConfidence: Float,
+        overlap: Float
+    ) -> [TranscriptWarning] {
+        var warnings = base.map { warning -> TranscriptWarning in
+            var copy = warning
+            if copy.segmentID != nil {
+                copy.segmentID = segmentID
             }
+            return copy
         }
-
-        if let best = overlaps.max(by: { $0.value < $1.value }) {
-            let total = overlaps.values.reduce(0, +)
-            let confidence = min(1, Float(best.value / duration))
-                * max(0.1, qualities[best.key] ?? 0.5)
-            let other = max(0, total - best.value)
-            return (best.key, confidence, min(1, Float(other / duration)))
+        if confidence < 0.5, !warnings.contains(where: { $0.kind == .lowConfidence }) {
+            warnings.append(
+                TranscriptWarning(
+                    kind: .lowConfidence,
+                    message: "low confidence \(format(confidence))",
+                    segmentID: segmentID
+                )
+            )
         }
-
-        // No temporal overlap: use the nearest turn so no word is left unlabeled.
-        guard let nearest = turns.min(by: {
-            distance(word, $0) < distance(word, $1)
-        }) else {
-            return (fallbackSpeaker, 0.1, 0)
+        if speakerConfidence < 0.5,
+           !warnings.contains(where: { $0.kind == .speakerUncertain }) {
+            warnings.append(
+                TranscriptWarning(
+                    kind: .speakerUncertain,
+                    message: "uncertain speaker assignment",
+                    segmentID: segmentID
+                )
+            )
         }
-        return (nearest.speakerID, 0.2 * max(0.1, nearest.confidence), 0)
-    }
-
-    private static func distance(_ word: TranscriptWord, _ turn: DiarizationTurn) -> TimeInterval {
-        if word.endTime < turn.startTime {
-            return turn.startTime - word.endTime
+        if overlap > 0.2, !warnings.contains(where: { $0.kind == .speakerOverlap }) {
+            warnings.append(
+                TranscriptWarning(
+                    kind: .speakerOverlap,
+                    message: "overlapping speech \(format(overlap))",
+                    segmentID: segmentID
+                )
+            )
         }
-        if turn.endTime < word.startTime {
-            return word.startTime - turn.endTime
-        }
-        return 0
+        return warnings
     }
 
     private static func average(_ values: [Float]) -> Float {
@@ -198,6 +221,148 @@ enum SpeakerAssigner {
     }
 }
 
+/// Amortized O(W + T) sorted two-pointer sweep over diarization turns with deterministic
+/// tie-breaking by `speakerID` for both overlapping and gap-nearest assignments.
+private struct TurnSweep {
+    private let turns: [DiarizationTurn]
+    private let fallbackSpeaker: String
+
+    private var nextIndex = 0
+    private var active: [DiarizationTurn] = []
+    private var lastEnded: DiarizationTurn?
+    private var lastQueryStart: TimeInterval = -.infinity
+
+    init(turns: [DiarizationTurn], fallbackSpeaker: String) {
+        self.turns = turns
+        self.fallbackSpeaker = fallbackSpeaker
+    }
+
+    mutating func assign(
+        startTime: TimeInterval,
+        endTime: TimeInterval
+    ) -> (speaker: String, confidence: Float, overlap: Float) {
+        let duration = max(0.001, endTime - startTime)
+        guard !turns.isEmpty else {
+            return (fallbackSpeaker, 0.1, 0)
+        }
+
+        // Guard against any out-of-order timestamps by resetting sweep state only when needed.
+        if startTime < lastQueryStart {
+            nextIndex = 0
+            active.removeAll(keepingCapacity: true)
+            lastEnded = nil
+        }
+        lastQueryStart = startTime
+
+        // Admit every turn that starts at or before this interval ends.
+        while nextIndex < turns.count, turns[nextIndex].startTime <= endTime {
+            active.append(turns[nextIndex])
+            nextIndex += 1
+        }
+
+        // Prune turns that ended strictly before this interval starts, tracking the rightmost one.
+        if !active.isEmpty {
+            var writeIndex = 0
+            for readIndex in 0..<active.count {
+                let turn = active[readIndex]
+                if turn.endTime < startTime {
+                    if Self.isBetterLeftCandidate(turn, than: lastEnded) {
+                        lastEnded = turn
+                    }
+                } else {
+                    active[writeIndex] = turn
+                    writeIndex += 1
+                }
+            }
+            if writeIndex < active.count {
+                active.removeSubrange(writeIndex..<active.count)
+            }
+        }
+
+        var overlaps: [String: TimeInterval] = [:]
+        var qualities: [String: Float] = [:]
+        for turn in active {
+            let overlap = max(
+                0,
+                min(endTime, turn.endTime) - max(startTime, turn.startTime)
+            )
+            if overlap > 0 {
+                overlaps[turn.speakerID, default: 0] += overlap
+                qualities[turn.speakerID] = max(
+                    qualities[turn.speakerID] ?? 0,
+                    turn.confidence
+                )
+            }
+        }
+
+        if let best = overlaps.min(by: { lhs, rhs in
+            if lhs.value != rhs.value {
+                return lhs.value > rhs.value
+            }
+            return lhs.key < rhs.key
+        }) {
+            let total = overlaps.values.reduce(0, +)
+            let confidence = min(1, Float(best.value / duration))
+                * max(0.1, qualities[best.key] ?? 0.5)
+            let other = max(0, total - best.value)
+            return (best.key, confidence, min(1, Float(other / duration)))
+        }
+
+        // No positive overlap: choose the nearest turn deterministically (distance, then speakerID).
+        var nearest: DiarizationTurn?
+        var nearestDistance = TimeInterval.infinity
+
+        func consider(_ candidate: DiarizationTurn) {
+            let dist = Self.distance(startTime: startTime, endTime: endTime, turn: candidate)
+            if dist < nearestDistance
+                || (dist == nearestDistance && candidate.speakerID < (nearest?.speakerID ?? "")) {
+                nearestDistance = dist
+                nearest = candidate
+            }
+        }
+
+        for turn in active {
+            consider(turn)
+        }
+        if let lastEnded {
+            consider(lastEnded)
+        }
+        if nextIndex < turns.count {
+            consider(turns[nextIndex])
+        }
+
+        guard let nearest else {
+            return (fallbackSpeaker, 0.1, 0)
+        }
+        return (nearest.speakerID, 0.2 * max(0.1, nearest.confidence), 0)
+    }
+
+    private static func isBetterLeftCandidate(
+        _ candidate: DiarizationTurn,
+        than current: DiarizationTurn?
+    ) -> Bool {
+        guard let current else { return true }
+        if candidate.endTime != current.endTime {
+            return candidate.endTime > current.endTime
+        }
+        return candidate.speakerID < current.speakerID
+    }
+
+    private static func distance(
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        turn: DiarizationTurn
+    ) -> TimeInterval {
+        if endTime < turn.startTime {
+            return turn.startTime - endTime
+        }
+        if turn.endTime < startTime {
+            return startTime - turn.endTime
+        }
+        return 0
+    }
+}
+
 enum SpeakerIDMapper {
     static func canonicalize(
         _ turns: [DiarizationTurn],
@@ -207,7 +372,11 @@ enum SpeakerIDMapper {
     ) -> (turns: [DiarizationTurn], speakers: [SpeakerInfo]) {
         let sorted = turns
             .filter { $0.endTime > $0.startTime }
-            .sorted { $0.startTime < $1.startTime }
+            .sorted { lhs, rhs in
+                if lhs.startTime != rhs.startTime { return lhs.startTime < rhs.startTime }
+                if lhs.endTime != rhs.endTime { return lhs.endTime < rhs.endTime }
+                return lhs.speakerID < rhs.speakerID
+            }
 
         var order: [String] = []
         var firstSeen: [String: TimeInterval] = [:]
@@ -256,9 +425,13 @@ enum SpeakerStatsBuilder {
             for segment in track.segments {
                 guard let speaker = segment.speaker else { continue }
                 turns[speaker, default: 0] += 1
-                for word in segment.words {
-                    talkTime[speaker, default: 0] += max(0, word.endTime - word.startTime)
-                    words[speaker, default: 0] += 1
+                if segment.words.isEmpty {
+                    talkTime[speaker, default: 0] += max(0, segment.endTime - segment.startTime)
+                } else {
+                    for word in segment.words {
+                        talkTime[speaker, default: 0] += max(0, word.endTime - word.startTime)
+                        words[speaker, default: 0] += 1
+                    }
                 }
             }
         }
@@ -280,24 +453,63 @@ enum SpeakerStatsBuilder {
 }
 
 enum EchoDetector {
+    /// O(W_mic + W_sys) echo detector using pre-normalized words and a two-pointer
+    /// 1.5-second sliding window.
     static func suspectsEcho(mic: TrackTranscript?, system: TrackTranscript?) -> Bool {
         guard let mic, let system else { return false }
-        let micWords = mic.segments.flatMap(\.words)
-        let systemWords = system.segments.flatMap(\.words)
-        guard micWords.count >= 5, systemWords.count >= 5 else { return false }
+        let micRawCount = mic.segments.reduce(0) { $0 + $1.words.count }
+        let sysRawCount = system.segments.reduce(0) { $0 + $1.words.count }
+        guard micRawCount >= 5, sysRawCount >= 5 else { return false }
 
+        let micWords = mic.segments
+            .flatMap(\.words)
+            .compactMap { word -> (text: String, time: TimeInterval)? in
+                let normalized = normalize(word.text)
+                return normalized.isEmpty ? nil : (normalized, word.startTime)
+            }
+            .sorted { $0.time < $1.time }
+
+        let systemWords = system.segments
+            .flatMap(\.words)
+            .compactMap { word -> (text: String, time: TimeInterval)? in
+                let normalized = normalize(word.text)
+                return normalized.isEmpty ? nil : (normalized, word.startTime)
+            }
+            .sorted { $0.time < $1.time }
+
+        guard !micWords.isEmpty, !systemWords.isEmpty else { return false }
+
+        let window: TimeInterval = 1.5
+        var windowCounts: [String: Int] = [:]
+        var left = 0
+        var right = 0
         var matches = 0
+
         for word in micWords {
-            let normalized = normalize(word.text)
-            guard !normalized.isEmpty else { continue }
-            if systemWords.contains(where: {
-                normalize($0.text) == normalized
-                    && abs($0.startTime - word.startTime) < 1.5
-            }) {
+            let minTime = word.time - window
+            let maxTime = word.time + window
+
+            while right < systemWords.count, systemWords[right].time < maxTime {
+                windowCounts[systemWords[right].text, default: 0] += 1
+                right += 1
+            }
+            while left < right, systemWords[left].time <= minTime {
+                let text = systemWords[left].text
+                if let count = windowCounts[text] {
+                    if count <= 1 {
+                        windowCounts.removeValue(forKey: text)
+                    } else {
+                        windowCounts[text] = count - 1
+                    }
+                }
+                left += 1
+            }
+
+            if (windowCounts[word.text] ?? 0) > 0 {
                 matches += 1
             }
         }
-        return matches >= max(5, Int(Double(micWords.count) * 0.2))
+        return matches >= max(5, Int(Double(micRawCount) * 0.2))
     }
 
     private static func normalize(_ text: String) -> String {
