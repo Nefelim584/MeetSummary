@@ -118,44 +118,33 @@ struct SummarizeCommand: AsyncParsableCommand {
                 return
             }
 
-            var health = await LLMClient(config: llmConfig).health()
-            var controller: LLMServerController?
-            var startedByCLI = false
-            defer {
-                if startedByCLI {
-                    controller?.stop()
-                }
+            let progress: @Sendable (String) -> Void = { message in
+                CLIOutput.printProgress(message)
             }
-
-            if !health.isUp {
-                if startLLM && llmURL == nil {
-                    let server = LLMServerController()
-                    controller = server
-                    CLIOutput.printProgress("starting local llm server…")
-                    try server.start(config: llmConfig, logsDirectory: config.paths.logs)
-                    startedByCLI = true
-                    health = await server.waitForHealth(config: llmConfig, timeout: 120)
-                }
-                guard health.isUp else {
-                    let reason = health.reason ?? "not reachable"
+            let sessionManager = LLMSessionManager()
+            let result = try await sessionManager.withSession(
+                config: llmConfig,
+                logsDirectory: config.paths.logs,
+                autoStart: startLLM && llmURL == nil,
+                startupTimeout: 120,
+                onStarting: { CLIOutput.printProgress("starting local llm server…") }
+            ) { session in
+                guard session.health.isUp else {
+                    let reason = session.health.reason ?? "not reachable"
                     throw SummaryCommandError.serverUnavailable(
                         llmConfig.modelsURL.absoluteString,
                         reason,
                         llmConfig.launchCommand
                     )
                 }
+                return try await service.summarize(
+                    meeting: meeting,
+                    transcript: transcript,
+                    speakers: speakers,
+                    options: summaryOptions,
+                    progress: progress
+                )
             }
-
-            let progress: @Sendable (String) -> Void = { message in
-                CLIOutput.printProgress(message)
-            }
-            let result = try await service.summarize(
-                meeting: meeting,
-                transcript: transcript,
-                speakers: speakers,
-                options: summaryOptions,
-                progress: progress
-            )
             try SummaryStore.write(result.summary, to: directory)
             try MeetingExportService.writeNotes(meeting: meeting, library: library)
 

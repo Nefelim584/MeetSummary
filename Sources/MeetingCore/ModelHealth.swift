@@ -1,3 +1,4 @@
+import FluidAudio
 import Foundation
 
 public struct ModelHealth: Sendable, Equatable {
@@ -94,5 +95,21 @@ public struct ModelHealth: Sendable, Equatable {
             llm: llm,
             missing: missing
         )
+    }
+
+    /// Downloads (or validates existing) Silero VAD CoreML model into `paths.vadModelDirectory`.
+    public static func downloadSileroVAD(paths: Paths) async throws {
+        let config = VadConfig.default
+        let loaded = try await DownloadUtils.loadModels(
+            .vad,
+            modelNames: Array(ModelNames.VAD.requiredModels),
+            directory: paths.models,
+            computeUnits: config.computeUnits
+        )
+        guard loaded[ModelNames.VAD.sileroVadFile] != nil else {
+            throw SpeechSegmentationError.failed(
+                "Silero VAD model missing after download in \(paths.vadModelDirectory.path)"
+            )
+        }
     }
 }

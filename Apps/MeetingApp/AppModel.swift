@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import MeetingCore
 import Observation
-import UniformTypeIdentifiers
 
 @MainActor
 @Observable
@@ -15,7 +14,8 @@ final class AppModel {
     let recording: RecordingViewModel
     let library: MeetingLibrary?
     let queue: ProcessingQueue
-    @ObservationIgnored private let llmServer = LLMServerController()
+    @ObservationIgnored private let llmSession = LLMSessionManager()
+    @ObservationIgnored private var reloadGeneration: UInt64 = 0
 
     var meetings: [LibraryMeeting] = []
     var selectedMeetingID: UUID? {
@@ -37,10 +37,8 @@ final class AppModel {
         let session = RecordingSession(paths: config.paths)
         self.session = session
         let liveDependencies = LiveCaptionDependencies.live(paths: config.paths)
-        let liveModelDirectory = config.paths.models.appendingPathComponent(
-            ASRModelInfo.modelFolderName,
-            isDirectory: true
-        )
+        let paths = config.paths
+        let defaultLLMModelPath = config.llm.modelPath
         self.recording = RecordingViewModel(
             session: session,
             isLiveCaptionsEnabled: { settings.liveCaptionsEnabled },
@@ -48,14 +46,16 @@ final class AppModel {
                 LiveCaptionService(dependencies: liveDependencies)
             },
             liveModelsAvailable: {
-                FileManager.default.fileExists(atPath: liveModelDirectory.path)
+                ModelHealth.check(paths: paths, llmModelPath: defaultLLMModelPath).parakeet
             }
         )
         let library = try? MeetingLibrary(paths: config.paths)
         self.library = library
         let queue = ProcessingQueue()
         self.queue = queue
-        let saved = UserDefaults.standard.string(forKey: "selectedMeetingID").flatMap(UUID.init(uuidString:))
+        let saved = UserDefaults.standard
+            .string(forKey: "selectedMeetingID")
+            .flatMap(UUID.init(uuidString:))
         self.selectedMeetingID = saved
         self.isOnboardingPresented = !settings.hasCompletedOnboarding
 
@@ -67,6 +67,7 @@ final class AppModel {
         reloadMeetings()
         Log.info(.app, "app model ready")
     }
+
     var selectedMeeting: LibraryMeeting? {
         guard let selectedMeetingID else { return nil }
         return meetings.first { $0.id == selectedMeetingID }
@@ -75,8 +76,26 @@ final class AppModel {
     var isProcessing: Bool { queue.isRunning }
     var canProcess: Bool { selectedMeetingID != nil && !queue.isRunning }
 
+    func effectiveConfig() -> AppConfig {
+        let customPaths = Paths(
+            appSupport: config.paths.appSupport,
+            recordings: config.paths.recordings,
+            models: config.paths.models,
+            logs: config.paths.logs,
+            vault: settings.vaultURL
+        )
+        return AppConfig(
+            paths: customPaths,
+            llm: settings.llmConfig(base: config.llm)
+        )
+    }
+
     func reloadMeetings() {
         reloadMeetings(syncFromDisk: true)
+    }
+
+    func refreshAfterMutation() {
+        reloadMeetings(syncFromDisk: false)
     }
 
     private func reloadMeetings(syncFromDisk: Bool) {
@@ -84,19 +103,31 @@ final class AppModel {
             errorMessage = MeetingLibraryError.openFailed("meeting library unavailable").localizedDescription
             return
         }
-        do {
-            if syncFromDisk {
-                try library.syncFromDisk(recordingsDirectory: config.paths.recordings)
+        reloadGeneration &+= 1
+        let activeGeneration = reloadGeneration
+        let recordingsDirectory = config.paths.recordings
+
+        Task {
+            do {
+                let fetched = try await Task.detached(priority: .userInitiated) {
+                    if syncFromDisk {
+                        try library.syncFromDisk(recordingsDirectory: recordingsDirectory)
+                    }
+                    return try library.meetings()
+                }.value
+
+                guard self.reloadGeneration == activeGeneration else { return }
+                self.meetings = fetched
+                if let selectedMeetingID, !fetched.contains(where: { $0.id == selectedMeetingID }) {
+                    self.selectedMeetingID = fetched.first?.id
+                } else if selectedMeetingID == nil {
+                    self.selectedMeetingID = fetched.first?.id
+                }
+                self.dataVersion += 1
+            } catch {
+                guard self.reloadGeneration == activeGeneration else { return }
+                self.errorMessage = error.localizedDescription
             }
-            meetings = try library.meetings()
-            if let selectedMeetingID, !meetings.contains(where: { $0.id == selectedMeetingID }) {
-                self.selectedMeetingID = meetings.first?.id
-            } else if selectedMeetingID == nil {
-                selectedMeetingID = meetings.first?.id
-            }
-            dataVersion += 1
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
@@ -117,50 +148,58 @@ final class AppModel {
     }
 
     func terminateLLMServerForExit() {
-        llmServer.terminateImmediately()
+        llmSession.terminateImmediately()
     }
 
     func exportSelected() {
         guard let library, let selectedMeetingID else { return }
+        let recordingsDirectory = config.paths.recordings
+        let vaultURL = settings.vaultURL
+        let deleteAudio = settings.deleteAudioAfterExport
+
         Task {
             isExporting = true
             defer { isExporting = false }
             do {
-                let meeting = try MeetingMetadataStore.load(
-                    id: selectedMeetingID,
-                    in: config.paths.recordings
-                )
-                let result = try MeetingExportService.export(
-                    meeting: meeting,
-                    library: library,
-                    options: MeetingExportOptions(
-                        vaultDirectory: settings.vaultURL,
-                        deleteAudio: settings.deleteAudioAfterExport
+                let result = try await Task.detached(priority: .userInitiated) {
+                    let meeting = try MeetingMetadataStore.load(
+                        id: selectedMeetingID,
+                        in: recordingsDirectory
                     )
-                )
+                    return try MeetingExportService.export(
+                        meeting: meeting,
+                        library: library,
+                        options: MeetingExportOptions(
+                            vaultDirectory: vaultURL,
+                            deleteAudio: deleteAudio
+                        )
+                    )
+                }.value
                 exportURL = result.exportURL
-                NSWorkspace.shared.activateFileViewerSelecting([result.exportURL])
-                reloadMeetings()
+                AppPlatformAdapter.revealInFinder(result.exportURL)
+                reloadMeetings(syncFromDisk: false)
             } catch {
                 errorMessage = error.localizedDescription
             }
         }
     }
 
-    func copySelectedMarkdown() {
-        guard let selectedMeetingID, let library else { return }
+    @discardableResult
+    func copySelectedMarkdown() -> Bool {
+        guard let selectedMeetingID else { return false }
+        errorMessage = nil
         do {
             let meeting = try MeetingMetadataStore.load(
                 id: selectedMeetingID,
                 in: config.paths.recordings
             )
-            let notes = URL(fileURLWithPath: meeting.directory, isDirectory: true)
-                .appendingPathComponent("notes.md")
+            let notes = meeting.resolvedDirectory().appendingPathComponent("notes.md")
             let text = try String(contentsOf: notes, encoding: .utf8)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            AppPlatformAdapter.copyText(text)
+            return true
         } catch {
             errorMessage = "Could not copy Markdown: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -169,46 +208,50 @@ final class AppModel {
             errorMessage = "Stop recording and wait for processing to finish first."
             return
         }
-        guard library != nil else {
+        guard let library else {
             errorMessage = "The meeting library is unavailable."
             return
         }
 
-        let confirmation = NSAlert()
-        confirmation.messageText = "Delete all meeting data?"
-        confirmation.informativeText = "This removes recordings, transcripts, summaries, "
-            + "and local notes. Settings, models, and Obsidian exports stay. "
-            + "This cannot be undone."
-        confirmation.alertStyle = .critical
-        confirmation.addButton(withTitle: "Delete All")
-        confirmation.addButton(withTitle: "Cancel")
-        guard confirmation.runModal() == .alertFirstButtonReturn else { return }
+        let confirmed = AppPlatformAdapter.confirm(
+            title: "Delete all meeting data?",
+            message: "This removes recordings, transcripts, summaries, and local notes. "
+                + "Settings, models, and Obsidian exports stay. This cannot be undone.",
+            confirmButtonTitle: "Delete All",
+            style: .critical
+        )
+        guard confirmed else { return }
+
+        let currentMeetings = meetings
+        let recordingsDirectory = config.paths.recordings
+        let appSupport = config.paths.appSupport
 
         Task {
             do {
-                guard let library else { return }
-                for meeting in meetings {
-                    try library.delete(
-                        meetingID: meeting.id,
-                        recordingsDirectory: config.paths.recordings,
-                        deleteFiles: true
-                    )
-                }
-                let fileManager = FileManager.default
-                if let contents = try? fileManager.contentsOfDirectory(
-                    at: config.paths.recordings,
-                    includingPropertiesForKeys: nil
-                ) {
-                    for url in contents where url.hasDirectoryPath {
-                        try? fileManager.removeItem(at: url)
+                try await Task.detached(priority: .userInitiated) {
+                    for meeting in currentMeetings {
+                        try library.delete(
+                            meetingID: meeting.id,
+                            recordingsDirectory: recordingsDirectory,
+                            deleteFiles: true
+                        )
                     }
-                }
-                try? fileManager.removeItem(
-                    at: config.paths.appSupport.appendingPathComponent(
-                        "TranscriptionCache",
-                        isDirectory: true
+                    let fileManager = FileManager.default
+                    if let contents = try? fileManager.contentsOfDirectory(
+                        at: recordingsDirectory,
+                        includingPropertiesForKeys: nil
+                    ) {
+                        for url in contents where url.hasDirectoryPath {
+                            try? fileManager.removeItem(at: url)
+                        }
+                    }
+                    try? fileManager.removeItem(
+                        at: appSupport.appendingPathComponent(
+                            "TranscriptionCache",
+                            isDirectory: true
+                        )
                     )
-                )
+                }.value
                 selectedMeetingID = nil
                 reloadMeetings(syncFromDisk: false)
                 Log.info(.app, "deleted all meeting data")
@@ -219,8 +262,7 @@ final class AppModel {
     }
 
     func copyAndOpenNotion() {
-        copySelectedMarkdown()
-        guard errorMessage == nil else { return }
+        guard copySelectedMarkdown() else { return }
         openNotionApp()
     }
 
@@ -241,27 +283,33 @@ final class AppModel {
             return
         }
 
-        let confirmation = NSAlert()
-        confirmation.messageText = "Upload this meeting to Notion?"
-        confirmation.informativeText = "The title, summary, and transcript will be sent to "
-            + "notion.so. The recording and local notes stay on this Mac."
-        confirmation.addButton(withTitle: "Upload")
-        confirmation.addButton(withTitle: "Cancel")
-        guard confirmation.runModal() == .alertFirstButtonReturn else { return }
+        let confirmed = AppPlatformAdapter.confirm(
+            title: "Upload this meeting to Notion?",
+            message: "The title, summary, and transcript will be sent to notion.so. "
+                + "The recording and local notes stay on this Mac.",
+            confirmButtonTitle: "Upload",
+            style: .informational
+        )
+        guard confirmed else { return }
 
+        let recordingsDirectory = config.paths.recordings
         Task {
             isExporting = true
             defer { isExporting = false }
             do {
-                let meeting = try MeetingMetadataStore.load(
-                    id: selectedMeetingID,
-                    in: config.paths.recordings
-                )
-                let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
-                let transcript = try? TranscriptStore.load(from: directory)
-                let summary = SummaryStore.loadIfPresent(from: directory)
-                let speakers = try? SpeakerStore.load(from: directory)
-                guard transcript != nil || summary != nil else {
+                let loaded = try await Task.detached(priority: .userInitiated) {
+                    let meeting = try MeetingMetadataStore.load(
+                        id: selectedMeetingID,
+                        in: recordingsDirectory
+                    )
+                    let directory = meeting.resolvedDirectory()
+                    let transcript = try? TranscriptStore.load(from: directory)
+                    let summary = SummaryStore.loadIfPresent(from: directory)
+                    let speakers = try? SpeakerStore.load(from: directory)
+                    return (meeting, transcript, summary, speakers)
+                }.value
+
+                guard loaded.1 != nil || loaded.2 != nil else {
                     errorMessage = "Process the meeting before exporting to Notion."
                     return
                 }
@@ -273,16 +321,19 @@ final class AppModel {
                     )
                 )
                 let result = try await service.export(
-                    meeting: meeting,
-                    summary: summary,
-                    transcript: transcript,
-                    speakers: speakers
+                    meeting: loaded.0,
+                    summary: loaded.2,
+                    transcript: loaded.1,
+                    speakers: loaded.3
                 )
-                exportURL = result.url
-                NSWorkspace.shared.open(result.url)
-                Log.info(.app, "notion export: \(result.blockCount) blocks")
+                AppPlatformAdapter.openURL(result.url)
+                Log.info(
+                    .app,
+                    "exported meeting \(loaded.0.id.uuidString) to Notion "
+                        + "(\(result.blockCount) blocks)"
+                )
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = "Notion export failed: \(error.localizedDescription)"
             }
         }
     }
@@ -291,28 +342,29 @@ final class AppModel {
         if let token = NotionTokenStore.load(), !token.isEmpty {
             return token
         }
-        if let token = ProcessInfo.processInfo.environment["MEETSUM_NOTION_TOKEN"],
-           !token.isEmpty {
-            return token
+        if let env = ProcessInfo.processInfo.environment["MEETSUM_NOTION_TOKEN"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
+            return env
         }
         return nil
     }
 
     private func openNotionApp() {
         guard let url = URL(string: "notion://") else { return }
-        if !NSWorkspace.shared.open(url) {
-            errorMessage = "Notion is not installed or cannot be opened."
+        if !AppPlatformAdapter.openURL(url) {
+            errorMessage = "Markdown copied to the clipboard, but Notion could not be opened."
         }
     }
 
     func exportDiagnostics() async {
-        let panel = NSSavePanel()
-        panel.title = "Export MeetSummary diagnostics"
-        panel.nameFieldStringValue = "MeetSummary-Diagnostics-"
+        let defaultName = "MeetSummary-Diagnostics-"
             + Date.now.formatted(.iso8601.year().month().day())
             + ".zip"
-        panel.allowedContentTypes = [.zip]
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard let destination = AppPlatformAdapter.chooseZipDestination(
+            title: "Export MeetSummary diagnostics",
+            defaultName: defaultName
+        ) else { return }
 
         let paths = config.paths
         let llmModelPath = settings.llmConfig(base: config.llm).modelPath
@@ -393,7 +445,7 @@ final class AppModel {
             }.value
 
             exportURL = destination
-            NSWorkspace.shared.activateFileViewerSelecting([destination])
+            AppPlatformAdapter.revealInFinder(destination)
             Log.info(.app, "exported diagnostics")
         } catch {
             errorMessage = "Could not export diagnostics: \(error.localizedDescription)"
@@ -401,13 +453,13 @@ final class AppModel {
     }
 
     func exportLogs() async {
-        let panel = NSSavePanel()
-        panel.title = "Export MeetSummary logs"
-        panel.nameFieldStringValue = "MeetSummary-Logs-"
+        let defaultName = "MeetSummary-Logs-"
             + Date.now.formatted(.iso8601.year().month().day())
             + ".zip"
-        panel.allowedContentTypes = [.zip]
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard let destination = AppPlatformAdapter.chooseZipDestination(
+            title: "Export MeetSummary logs",
+            defaultName: defaultName
+        ) else { return }
 
         let logs = config.paths.logs
         guard FileManager.default.fileExists(atPath: logs.path) else {
@@ -437,7 +489,7 @@ final class AppModel {
             }.value
 
             exportURL = destination
-            NSWorkspace.shared.activateFileViewerSelecting([destination])
+            AppPlatformAdapter.revealInFinder(destination)
             Log.info(.app, "exported logs")
         } catch {
             errorMessage = "Could not export logs: \(error.localizedDescription)"
@@ -445,11 +497,11 @@ final class AppModel {
     }
 
     func openLogs() {
-        NSWorkspace.shared.open(config.paths.logs)
+        AppPlatformAdapter.openURL(config.paths.logs)
     }
 
     func openVault() {
-        NSWorkspace.shared.open(settings.vaultURL)
+        AppPlatformAdapter.openURL(settings.vaultURL)
     }
 
     func presentOnboarding() {
@@ -465,12 +517,6 @@ final class AppModel {
         guard let library else {
             throw ProcessingError.libraryUnavailable
         }
-        guard let meeting = try? MeetingMetadataStore.load(
-            id: meetingID,
-            in: config.paths.recordings
-        ) else {
-            throw ProcessingError.meetingUnavailable
-        }
 
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled],
@@ -478,125 +524,43 @@ final class AppModel {
         )
         defer { ProcessInfo.processInfo.endActivity(activity) }
 
-        let progress: @Sendable (String) -> Void = { [weak self] message in
-            Task { @MainActor [weak self] in
-                self?.queue.update(stage: message, progress: 0.35)
+        let paths = config.paths
+        let options = MeetingProcessingOptions(
+            llmConfig: settings.llmConfig(base: config.llm),
+            autoStartLLM: settings.autoStartLLM,
+            deleteAudioAfterTranscription: settings.deleteAudioAfterTranscription
+        )
+        let llmSession = self.llmSession
+        let pipeline = MeetingProcessingPipeline(paths: paths, llmSession: llmSession)
+
+        let outcome = try await Task.detached(priority: .userInitiated) {
+            try await pipeline.process(
+                meetingID: meetingID,
+                library: library,
+                options: options
+            ) { [weak self] update in
+                Task { @MainActor [weak self] in
+                    self?.queue.update(stage: update.stage, progress: update.fraction)
+                }
             }
-        }
+        }.value
 
-        queue.update(stage: "Transcribing…", progress: 0.1)
-        Log.info(.app, "processing meeting \(meetingID.uuidString): transcription")
-        let diarization: DiarizationOutcome
-        do {
-            let transcription = try await TranscriptionService(paths: config.paths).transcribe(
-                meeting: meeting,
-                tracks: Set(TrackKind.allCases),
-                force: false,
-                retainAudioTracks: [.system],
-                progress: progress
-            )
-            try Task.checkCancellation()
-            try? library.refresh(meeting: meeting)
-
-            queue.update(stage: "Diarizing…", progress: 0.5)
-            Log.info(.app, "processing meeting \(meetingID.uuidString): diarization")
-            diarization = try await DiarizationService(paths: config.paths).diarize(
-                meeting: meeting,
-                transcript: transcription.transcript,
-                options: DiarizationOptions(),
-                preloadedAudio: transcription.retainedAudio,
-                progress: progress
-            )
-        }
-        try Task.checkCancellation()
-        try? library.refresh(meeting: meeting)
-
-        var workingMeeting = meeting
-        if settings.deleteAudioAfterTranscription {
-            do {
-                let deletion = try MeetingAudioDeletion.deleteAudio(meeting: workingMeeting)
-                workingMeeting = deletion.meeting
-                try? library.refresh(meeting: workingMeeting)
-                Log.info(
-                    .app,
-                    "deleted \(deletion.deletedFiles.count) audio file(s) after diarization"
-                )
-            } catch {
-                Log.error(.app, "audio deletion failed: \(error.localizedDescription)")
-            }
-        }
-
-        queue.update(stage: "Preparing summary…", progress: 0.7)
-        let llmConfig = settings.llmConfig(base: config.llm)
-        let client = LLMClient(config: llmConfig)
-        var health = await client.health()
-        var startedByApp = false
-
-        do {
-            if !health.isUp, settings.autoStartLLM {
-                Log.info(.llm, "starting local llm for app processing")
-                try llmServer.start(config: llmConfig, logsDirectory: config.paths.logs)
-                startedByApp = true
-                health = await llmServer.waitForHealth(config: llmConfig, timeout: 120)
-            }
-            try Task.checkCancellation()
-            guard health.isUp else {
-                throw ProcessingError.llmUnavailable(
-                    llmConfig.modelsURL.absoluteString,
-                    health.reason ?? "not reachable"
-                )
-            }
-
-            queue.update(stage: "Summarizing…", progress: 0.82)
-            let speakers = try? SpeakerStore.load(
-                from: URL(fileURLWithPath: workingMeeting.directory, isDirectory: true)
-            )
-            let summaryOptions = SummaryOptions.forContextSize(llmConfig.contextSize)
-            let summaryResult = try await SummaryService(client: client).summarize(
-                meeting: workingMeeting,
-                transcript: diarization.transcript,
-                speakers: speakers,
-                options: summaryOptions,
-                progress: progress
-            )
-            try Task.checkCancellation()
-
-            let directory = URL(fileURLWithPath: workingMeeting.directory, isDirectory: true)
-            try SummaryStore.write(summaryResult.summary, to: directory)
-            try MeetingExportService.writeNotes(meeting: workingMeeting, library: library)
-            queue.update(stage: "Refreshing library…", progress: 0.98)
-            try library.syncFromDisk(recordingsDirectory: config.paths.recordings)
-            reloadMeetings(syncFromDisk: false)
-            Log.info(
-                .app,
-                "processing finished: \(summaryResult.usage.requests) requests, "
-                    + "\(summaryResult.usage.completionTokens) tokens"
-            )
-            if startedByApp {
-                await llmServer.stopAsync()
-            }
-        } catch {
-            if startedByApp {
-                await llmServer.stopAsync()
-            }
-            throw error
-        }
+        reloadMeetings(syncFromDisk: false)
+        Log.info(
+            .app,
+            "processing finished: \(outcome.summaryUsage.requests) requests, "
+                + "\(outcome.summaryUsage.completionTokens) tokens"
+        )
     }
 }
 
 enum ProcessingError: Error, LocalizedError {
     case libraryUnavailable
-    case meetingUnavailable
-    case llmUnavailable(String, String)
 
     var errorDescription: String? {
         switch self {
         case .libraryUnavailable:
             return "The meeting library is unavailable."
-        case .meetingUnavailable:
-            return "The meeting files are missing or corrupt."
-        case .llmUnavailable(let url, let reason):
-            return "The local LLM is not reachable at \(url): \(reason). Start it in Settings or enable automatic start."
         }
     }
 }

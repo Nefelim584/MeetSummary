@@ -49,7 +49,9 @@ struct OnboardingView: View {
                 checkRow(
                     "Transcription models",
                     ready: model.modelsReady,
-                    detail: model.modelsReady ? "Parakeet models found" : model.downloadStatus,
+                    detail: model.modelsReady
+                        ? "Parakeet, diarization, and Silero VAD models found"
+                        : model.downloadStatus,
                     action: model.isDownloading ? "Downloading…" : "Download models"
                 ) { Task { await model.prepareModels(app: app) } }
                 checkRow(
@@ -169,29 +171,36 @@ final class OnboardingModel {
         microphone = MicrophonePermission.current()
         systemAudio = SystemAudioPermission.current()
         let paths = app.config.paths
-        let health = ModelHealth.check(
-            paths: paths,
-            llmModelPath: app.settings.llmConfig(base: app.config.llm).modelPath
-        )
-        modelsReady = health.parakeet && health.diarization
+        let llmModelPath = app.settings.llmConfig(base: app.config.llm).modelPath
+        let vault = app.settings.vaultURL
 
+        let localChecks = await Task.detached(priority: .userInitiated) {
+            let health = ModelHealth.check(paths: paths, llmModelPath: llmModelPath)
+            var writable = false
+            do {
+                try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+                let probe = vault.appendingPathComponent(".meetsummary-onboarding-\(UUID().uuidString)")
+                try Data("ok".utf8).write(to: probe)
+                try FileManager.default.removeItem(at: probe)
+                writable = true
+            } catch {
+                writable = false
+            }
+            let system = SystemInfo.current()
+            return (health, writable, system.freeDiskBytes)
+        }.value
+
+        modelsReady = localChecks.0.isReadyForProcessing
         if isDownloading {
             downloadStatus = "Preparing models…"
+        } else if !modelsReady {
+            downloadStatus = localChecks.0.missing.isEmpty
+                ? "Not downloaded"
+                : "Missing: \(localChecks.0.missing.joined(separator: ", "))"
         }
+        vaultWritable = localChecks.1
 
-        let vault = app.settings.vaultURL
-        do {
-            try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
-            let probe = vault.appendingPathComponent(".meetsummary-onboarding-\(UUID().uuidString)")
-            try Data("ok".utf8).write(to: probe)
-            try FileManager.default.removeItem(at: probe)
-            vaultWritable = true
-        } catch {
-            vaultWritable = false
-        }
-
-        let system = SystemInfo.current()
-        if let free = system.freeDiskBytes {
+        if let free = localChecks.2 {
             diskOK = free > RecordingSession.minimumFreeDiskBytes
             diskText = "\(Format.bytes(free)) free"
         } else {
@@ -235,11 +244,15 @@ final class OnboardingModel {
                 Task { @MainActor [weak self] in self?.downloadStatus = message }
             }
             await diarizer.unload()
+
+            downloadStatus = "Downloading Silero VAD…"
+            try await ModelHealth.downloadSileroVAD(paths: app.config.paths)
+
             let health = ModelHealth.check(
                 paths: app.config.paths,
                 llmModelPath: app.settings.llmConfig(base: app.config.llm).modelPath
             )
-            modelsReady = health.parakeet && health.diarization
+            modelsReady = health.isReadyForProcessing
             downloadStatus = modelsReady ? "Models ready" : "Models incomplete"
         } catch {
             modelsReady = false

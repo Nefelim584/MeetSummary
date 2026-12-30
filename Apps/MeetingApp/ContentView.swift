@@ -16,7 +16,7 @@ struct ContentView: View {
                 AppBackground()
                 if let meeting = app.selectedMeeting {
                     MeetingDetailView(meeting: meeting, app: app)
-                        .id("\(meeting.id.uuidString)-\(app.dataVersion)")
+                        .id(meeting.id)
                 } else {
                     WelcomeView(showRecording: $showRecording)
                 }
@@ -79,7 +79,6 @@ private struct WelcomeView: View {
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.indigo)
             .controlSize(.large)
-            .keyboardShortcut("r", modifiers: [.command])
 
             HStack(spacing: 10) {
                 featureChip("On-device ASR", "cpu")

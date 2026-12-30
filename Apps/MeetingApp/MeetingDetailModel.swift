@@ -25,15 +25,16 @@ final class MeetingDetailModel {
     var tab: MeetingDetailTab = .overview
 
     @ObservationIgnored private var library: MeetingLibrary?
-    @ObservationIgnored private var paths: Paths?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
 
     var filteredSegments: [(track: TrackKind, segment: TranscriptSegment)] {
         guard let transcript else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return transcript.chronologicalSegments.compactMap { entry in
+            let speakerID = entry.segment.speaker ?? (entry.track == .mic ? "me" : "them")
             guard query.isEmpty
                 || entry.segment.text.lowercased().contains(query)
-                || displayName(for: entry.segment.speaker ?? "them").lowercased().contains(query)
+                || displayName(for: speakerID).lowercased().contains(query)
             else {
                 return nil
             }
@@ -43,22 +44,36 @@ final class MeetingDetailModel {
 
     func load(record: LibraryMeeting, paths: Paths, library: MeetingLibrary?) async {
         self.library = library
-        self.paths = paths
+        loadGeneration &+= 1
+        let activeGeneration = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if loadGeneration == activeGeneration {
+                isLoading = false
+            }
+        }
+
+        let recordID = record.id
+        let recordingsDir = paths.recordings
         do {
-            let metadata = try MeetingMetadataStore.load(
-                id: record.id,
-                in: paths.recordings
-            )
-            self.metadata = metadata
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                let metadata = try MeetingMetadataStore.load(id: recordID, in: recordingsDir)
+                let directory = metadata.resolvedDirectory()
+                let transcript = try? TranscriptStore.load(from: directory)
+                let registry = SpeakerStore.loadIfPresent(from: directory)
+                let summary = SummaryStore.loadIfPresent(from: directory)
+                return (metadata, transcript, registry, summary)
+            }.value
+
+            guard loadGeneration == activeGeneration else { return }
+            self.metadata = loaded.0
             self.meeting = record
-            let directory = URL(fileURLWithPath: metadata.directory, isDirectory: true)
-            transcript = try? TranscriptStore.load(from: directory)
-            registry = SpeakerStore.loadIfPresent(from: directory)
-            summary = SummaryStore.loadIfPresent(from: directory)
+            self.transcript = loaded.1
+            self.registry = loaded.2
+            self.summary = loaded.3
         } catch {
+            guard loadGeneration == activeGeneration else { return }
             errorMessage = "Could not load this meeting: \(error.localizedDescription)"
         }
     }
@@ -73,23 +88,28 @@ final class MeetingDetailModel {
             ?? SpeakerStore.color(forIndex: 0)
     }
 
-    func saveSpeakerName(speakerID: String, name: String) async {
-        guard let metadata, let library else { return }
+    @discardableResult
+    func saveSpeakerName(speakerID: String, name: String) async -> Bool {
+        guard let metadata, let library else { return false }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         do {
-            _ = try SpeakerStore.rename(
-                speakerID: speakerID,
-                displayName: trimmed,
-                in: URL(fileURLWithPath: metadata.directory, isDirectory: true)
-            )
-            try library.refresh(meeting: metadata)
-            try MeetingExportService.refreshExisting(meeting: metadata, library: library)
-            registry = SpeakerStore.loadIfPresent(
-                from: URL(fileURLWithPath: metadata.directory, isDirectory: true)
-            )
+            let updatedRegistry = try await Task.detached(priority: .userInitiated) {
+                let directory = metadata.resolvedDirectory()
+                _ = try SpeakerStore.rename(
+                    speakerID: speakerID,
+                    displayName: trimmed,
+                    in: directory
+                )
+                try library.refresh(meeting: metadata)
+                try MeetingExportService.refreshExisting(meeting: metadata, library: library)
+                return SpeakerStore.loadIfPresent(from: directory)
+            }.value
+            registry = updatedRegistry
+            return true
         } catch {
             errorMessage = "Could not rename speaker: \(error.localizedDescription)"
+            return false
         }
     }
 }

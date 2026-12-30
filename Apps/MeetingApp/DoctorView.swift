@@ -62,10 +62,13 @@ struct DoctorView: View {
     private var footer: some View {
         HStack(spacing: 12) {
             if let report = model.report {
+                let skippedText = report.summary.skipped > 0
+                    ? " · \(report.summary.skipped) skipped"
+                    : ""
                 Text(
                     "\(report.summary.passed) passed · "
                         + "\(report.summary.warnings) warnings · "
-                        + "\(report.summary.failed) failed"
+                        + "\(report.summary.failed) failed\(skippedText)"
                 )
                 .font(.callout)
                 Spacer()
@@ -79,7 +82,7 @@ struct DoctorView: View {
                 open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
             }
             Button("Open Logs") {
-                NSWorkspace.shared.open(AppConfig.live().paths.logs)
+                AppModel.shared.openLogs()
             }
         }
         .padding()
@@ -96,17 +99,20 @@ struct DoctorView: View {
 final class DoctorViewModel {
     private(set) var report: DoctorReport?
     private(set) var isRunning = false
-    private let config: AppConfig
+    private let configProvider: @MainActor () -> AppConfig
 
-    init(config: AppConfig = .live()) {
-        self.config = config
+    init(configProvider: @escaping @MainActor () -> AppConfig = { AppModel.shared.effectiveConfig() }) {
+        self.configProvider = configProvider
     }
 
     func run() async {
         guard !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
-        report = await Doctor(context: .live(appConfig: config)).run()
+        let activeConfig = configProvider()
+        report = await Task.detached(priority: .userInitiated) {
+            await Doctor(context: .live(appConfig: activeConfig)).run()
+        }.value
     }
 }
 

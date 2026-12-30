@@ -143,6 +143,10 @@ struct SettingsView: View {
                     Text("Off by default. The transcript, summary, and notes remain available.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Button("Delete all meeting data…", role: .destructive) {
+                        app.deleteAllMeetingData()
+                    }
+                    .disabled(app.queue.isRunning || app.recording.isRecording || app.recording.isBusy)
                 }
 
                 Section("Diagnostics") {

@@ -22,7 +22,7 @@ struct MenuBarView: View {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
-        .keyboardShortcut("r", modifiers: [.command])
+        .keyboardShortcut("r", modifiers: [.command, .shift])
 
         Divider()
         Button("Live Captions") {

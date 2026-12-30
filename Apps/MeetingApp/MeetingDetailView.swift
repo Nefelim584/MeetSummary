@@ -253,7 +253,11 @@ struct TranscriptView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(registry.speakers) { speaker in
-                            SpeakerRenameRow(speaker: speaker, detail: detail)
+                            SpeakerRenameRow(
+                                speaker: speaker,
+                                detail: detail,
+                                onRenamed: { app.refreshAfterMutation() }
+                            )
                         }
                     }
                     .padding(.horizontal)
@@ -281,7 +285,11 @@ struct TranscriptView: View {
                                 detail: detail,
                                 onPlay: {
                                     guard let metadata = detail.metadata else { return }
-                                    playback.play(meeting: metadata, at: entry.segment.startTime)
+                                    playback.play(
+                                        meeting: metadata,
+                                        track: entry.track,
+                                        at: entry.segment.startTime
+                                    )
                                 }
                             )
                         }
@@ -297,6 +305,7 @@ struct TranscriptView: View {
                     .padding(.bottom, 6)
             }
         }
+        .onDisappear { playback.stop() }
     }
 }
 
@@ -360,12 +369,18 @@ private struct TranscriptRow: View {
 private struct SpeakerRenameRow: View {
     let speaker: SpeakerInfo
     let detail: MeetingDetailModel
+    let onRenamed: () -> Void
     @State private var name: String
     @State private var isEditing = false
 
-    init(speaker: SpeakerInfo, detail: MeetingDetailModel) {
+    init(
+        speaker: SpeakerInfo,
+        detail: MeetingDetailModel,
+        onRenamed: @escaping () -> Void
+    ) {
         self.speaker = speaker
         self.detail = detail
+        self.onRenamed = onRenamed
         _name = State(initialValue: speaker.displayName)
     }
 
@@ -378,19 +393,9 @@ private struct SpeakerRenameRow: View {
                 TextField("Speaker name", text: $name)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
-                    .onSubmit {
-                        Task {
-                            await detail.saveSpeakerName(speakerID: speaker.id, name: name)
-                            isEditing = false
-                        }
-                    }
-                Button("Save") {
-                    Task {
-                        await detail.saveSpeakerName(speakerID: speaker.id, name: name)
-                        isEditing = false
-                    }
-                }
-                .buttonStyle(.borderless)
+                    .onSubmit { commitRename() }
+                Button("Save") { commitRename() }
+                    .buttonStyle(.borderless)
             } else {
                 Button(name) { isEditing = true }
                     .buttonStyle(.borderless)
@@ -399,5 +404,20 @@ private struct SpeakerRenameRow: View {
         }
         .font(.caption)
         .accessibilityLabel("Speaker \(speaker.id), \(name)")
+        .onChange(of: speaker.displayName) { _, newValue in
+            if !isEditing {
+                name = newValue
+            }
+        }
+    }
+
+    private func commitRename() {
+        let candidate = name
+        Task {
+            if await detail.saveSpeakerName(speakerID: speaker.id, name: candidate) {
+                onRenamed()
+            }
+            isEditing = false
+        }
     }
 }
