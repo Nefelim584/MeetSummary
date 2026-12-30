@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MeetingAppCore
 import MeetingCore
 import Observation
 

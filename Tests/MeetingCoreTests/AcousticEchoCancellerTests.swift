@@ -2,7 +2,7 @@ import Foundation
 @testable import MeetingCore
 import Testing
 
-@Suite("Acoustic echo canceller")
+@Suite("Acoustic echo canceller", .serialized)
 struct AcousticEchoCancellerTests {
     @Test func fftRoundTripPreservesSignalAndImpulse() {
         let n = 512

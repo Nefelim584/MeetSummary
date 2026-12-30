@@ -1,3 +1,4 @@
+import MeetingAppCore
 import MeetingCore
 import SwiftUI
 

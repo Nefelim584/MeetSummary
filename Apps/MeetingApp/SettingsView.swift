@@ -1,4 +1,5 @@
 import AppKit
+import MeetingAppCore
 import MeetingCore
 import SwiftUI
 import UniformTypeIdentifiers

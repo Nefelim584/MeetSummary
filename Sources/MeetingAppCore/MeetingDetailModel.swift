@@ -2,32 +2,34 @@ import Foundation
 import MeetingCore
 import Observation
 
-enum MeetingDetailTab: String, CaseIterable, Identifiable {
+public enum MeetingDetailTab: String, CaseIterable, Identifiable, Sendable {
     case overview
     case transcript
     case summary
 
-    var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    public var id: String { rawValue }
+    public var title: String { rawValue.capitalized }
 }
 
 @MainActor
 @Observable
-final class MeetingDetailModel {
-    var meeting: LibraryMeeting?
-    var metadata: MeetingMetadata?
-    var transcript: Transcript?
-    var registry: SpeakerRegistry?
-    var summary: MeetingSummary?
-    var isLoading = false
-    var errorMessage: String?
-    var searchText = ""
-    var tab: MeetingDetailTab = .overview
+public final class MeetingDetailModel {
+    public var meeting: LibraryMeeting?
+    public var metadata: MeetingMetadata?
+    public var transcript: Transcript?
+    public var registry: SpeakerRegistry?
+    public var summary: MeetingSummary?
+    public var isLoading = false
+    public var errorMessage: String?
+    public var searchText = ""
+    public var tab: MeetingDetailTab = .overview
 
     @ObservationIgnored private var library: MeetingLibrary?
     @ObservationIgnored private var loadGeneration: UInt64 = 0
 
-    var filteredSegments: [(track: TrackKind, segment: TranscriptSegment)] {
+    public init() {}
+
+    public var filteredSegments: [(track: TrackKind, segment: TranscriptSegment)] {
         guard let transcript else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return transcript.chronologicalSegments.compactMap { entry in
@@ -42,7 +44,7 @@ final class MeetingDetailModel {
         }
     }
 
-    func load(record: LibraryMeeting, paths: Paths, library: MeetingLibrary?) async {
+    public func load(record: LibraryMeeting, paths: Paths, library: MeetingLibrary?) async {
         self.library = library
         loadGeneration &+= 1
         let activeGeneration = loadGeneration
@@ -78,18 +80,18 @@ final class MeetingDetailModel {
         }
     }
 
-    func displayName(for speakerID: String) -> String {
+    public func displayName(for speakerID: String) -> String {
         registry?.speaker(speakerID)?.displayName
             ?? SpeakerStore.defaultDisplayName(for: speakerID)
     }
 
-    func colorHex(for speakerID: String) -> String {
+    public func colorHex(for speakerID: String) -> String {
         registry?.speaker(speakerID)?.color
             ?? SpeakerStore.color(forIndex: 0)
     }
 
     @discardableResult
-    func saveSpeakerName(speakerID: String, name: String) async -> Bool {
+    public func saveSpeakerName(speakerID: String, name: String) async -> Bool {
         guard let metadata, let library else { return false }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }

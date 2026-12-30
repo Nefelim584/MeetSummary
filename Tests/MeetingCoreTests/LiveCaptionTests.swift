@@ -151,6 +151,19 @@ struct LiveCaptionTests {
         service.enqueue(track: .mic, samples: samples, sampleRate: 16_000)
         _ = try await waitForSegments(1, box: box)
         await service.stop()
+        // Wait for the collector task to drain all events emitted during stop()
+        // (including finalized segments and `.disabled`) before clearing the box.
+        let drainDeadline = Date().addingTimeInterval(2)
+        while Date() < drainDeadline {
+            let events = await box.snapshot()
+            if events.contains(where: {
+                if case .status(.disabled) = $0 { return true }
+                return false
+            }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         await box.clear()
 

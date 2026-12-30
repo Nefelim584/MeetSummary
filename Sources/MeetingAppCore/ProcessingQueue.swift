@@ -4,15 +4,15 @@ import Observation
 
 @MainActor
 @Observable
-final class ProcessingQueue {
-    private(set) var isRunning = false
-    private(set) var currentMeetingID: UUID?
-    private(set) var stage = ""
-    private(set) var progress = 0.0
-    private(set) var elapsed: TimeInterval = 0
-    private(set) var errorMessage: String?
-    private(set) var lastFailedMeetingID: UUID?
-    private(set) var pendingCount = 0
+public final class ProcessingQueue {
+    public private(set) var isRunning = false
+    public private(set) var currentMeetingID: UUID?
+    public private(set) var stage = ""
+    public private(set) var progress = 0.0
+    public private(set) var elapsed: TimeInterval = 0
+    public private(set) var errorMessage: String?
+    public private(set) var lastFailedMeetingID: UUID?
+    public private(set) var pendingCount = 0
 
     @ObservationIgnored private var pending: [UUID] = []
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -21,11 +21,13 @@ final class ProcessingQueue {
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var generation: UInt64 = 0
 
-    func configure(worker: @escaping @MainActor (UUID) async throws -> Void) {
+    public init() {}
+
+    public func configure(worker: @escaping @MainActor (UUID) async throws -> Void) {
         self.worker = worker
     }
 
-    func enqueue(_ meetingID: UUID) {
+    public func enqueue(_ meetingID: UUID) {
         guard worker != nil else { return }
         if currentMeetingID == meetingID || pending.contains(meetingID) {
             return
@@ -35,23 +37,23 @@ final class ProcessingQueue {
         startNextIfNeeded()
     }
 
-    func update(stage: String, progress: Double) {
+    public func update(stage: String, progress: Double) {
         guard isRunning else { return }
         self.stage = stage
         self.progress = min(max(progress, 0), 1)
     }
 
-    func retryLastFailure() {
+    public func retryLastFailure() {
         guard let lastFailedMeetingID else { return }
         errorMessage = nil
         enqueue(lastFailedMeetingID)
     }
 
-    func clearError() {
+    public func clearError() {
         errorMessage = nil
     }
 
-    func cancel() {
+    public func cancel() {
         generation &+= 1
         task?.cancel()
         task = nil

@@ -5,20 +5,20 @@ import Observation
 
 @MainActor
 @Observable
-final class AudioPlaybackModel {
-    private(set) var isPlaying = false
-    private(set) var errorMessage: String?
+public final class AudioPlaybackModel {
+    public private(set) var isPlaying = false
+    public private(set) var activeTrack: TrackKind?
+    public private(set) var errorMessage: String?
 
     @ObservationIgnored private var activePlayer: ActivePlayer?
 
-    func play(
-        meeting: MeetingMetadata,
-        track preferredTrack: TrackKind? = nil,
-        at time: TimeInterval
-    ) {
-        stop()
-        errorMessage = nil
+    public init() {}
 
+    public static func resolveTrack(
+        meeting: MeetingMetadata,
+        preferredTrack: TrackKind?,
+        fileManager: FileManager = .default
+    ) -> (kind: TrackKind, url: URL)? {
         let directory = meeting.resolvedDirectory()
         let orderedTracks: [TrackKind]
         if let preferredTrack {
@@ -33,9 +33,21 @@ final class AudioPlaybackModel {
             return (kind, directory.appendingPathComponent(fileName))
         }
 
-        guard let (kind, url) = candidates.first(where: {
-            FileManager.default.fileExists(atPath: $0.1.path)
-        }) else {
+        return candidates.first(where: { fileManager.fileExists(atPath: $0.1.path) })
+    }
+
+    public func play(
+        meeting: MeetingMetadata,
+        track preferredTrack: TrackKind? = nil,
+        at time: TimeInterval
+    ) {
+        stop()
+        errorMessage = nil
+
+        guard let (kind, url) = Self.resolveTrack(
+            meeting: meeting,
+            preferredTrack: preferredTrack
+        ) else {
             errorMessage = "No playable audio track is available."
             return
         }
@@ -64,21 +76,24 @@ final class AudioPlaybackModel {
                 return
             }
             self.activePlayer = ActivePlayer(player: player, proxy: proxy)
+            self.activeTrack = kind
             isPlaying = true
         } catch {
             errorMessage = "Could not open audio: \(error.localizedDescription)"
         }
     }
 
-    func stop() {
+    public func stop() {
         activePlayer?.stop()
         activePlayer = nil
+        activeTrack = nil
         isPlaying = false
     }
 
     private func handlePlaybackEnded() {
         activePlayer?.stop()
         activePlayer = nil
+        activeTrack = nil
         isPlaying = false
     }
 }
