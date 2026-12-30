@@ -3,7 +3,7 @@ import Foundation
 /// Portable, non-secret app settings. The Notion integration token is stored
 /// separately in the Keychain and is deliberately absent here.
 public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
     public static let defaultASREngine = "parakeet-tdt-0.6b-v3"
     public static let defaultLanguageHint = "auto"
 
@@ -13,7 +13,8 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
     public var llmContext: Int
     public var autoStartLLM: Bool
     public var deleteAudioAfterExport: Bool
-    public var deleteAudioAfterTranscription: Bool
+    // v1's false was the default, not consent to keep recordings.
+    public var audioRetention: AudioRetentionPolicy?
     public var asrEngine: String
     public var languageHint: String
     public var liveCaptionsEnabled: Bool
@@ -27,7 +28,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         llmContext: Int,
         autoStartLLM: Bool,
         deleteAudioAfterExport: Bool,
-        deleteAudioAfterTranscription: Bool,
+        audioRetention: AudioRetentionPolicy = .ephemeral,
         asrEngine: String,
         languageHint: String,
         liveCaptionsEnabled: Bool,
@@ -40,7 +41,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
         self.llmContext = llmContext
         self.autoStartLLM = autoStartLLM
         self.deleteAudioAfterExport = deleteAudioAfterExport
-        self.deleteAudioAfterTranscription = deleteAudioAfterTranscription
+        self.audioRetention = audioRetention
         self.asrEngine = asrEngine
         self.languageHint = languageHint
         self.liveCaptionsEnabled = liveCaptionsEnabled
@@ -51,6 +52,7 @@ public struct AppSettingsSnapshot: Codable, Sendable, Equatable {
     public func validated() -> AppSettingsSnapshot {
         var copy = self
         copy.schemaVersion = Self.currentSchemaVersion
+        copy.audioRetention = audioRetention?.validated ?? .ephemeral
         copy.vaultPath = vaultPath.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.llmPort = min(max(1_024, llmPort), 65_535)
         copy.llmContext = min(max(2_048, llmContext), 65_536)

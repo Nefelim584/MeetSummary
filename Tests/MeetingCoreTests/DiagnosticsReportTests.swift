@@ -11,7 +11,7 @@ struct DiagnosticsReportTests {
             llmContext: 16_384,
             autoStartLLM: true,
             deleteAudioAfterExport: false,
-            deleteAudioAfterTranscription: true,
+            audioRetention: .ephemeral,
             asrEngine: "parakeet-tdt-0.6b-v3",
             languageHint: "auto",
             liveCaptionsEnabled: true,

@@ -177,7 +177,9 @@ Release signing, notarization, DMG packaging, and the clean-account checklist ar
 - Local Qwen summary with decisions, action items, open questions, and timestamps.
 - Meeting library, transcript search, timestamp click-to-play, and Markdown/Obsidian export.
 - Optional live captions window with `Me`/`Them` labels and RTF/latency metrics.
-- Opt-in audio deletion after transcription/diarization, or after export.
+- Temporary WAVs by default: deleted after transcription and speaker labeling. Unfinished
+  recordings expire after 24 hours (cleanup on launch and hourly in the app). Playback retention
+  and `meet backup --include-audio` are opt-in. See [retention and cleanup](docs/library.md).
 - Notion cloud export plus a clipboard-first local handoff.
 - A colorful native SwiftUI shell with menu-bar recording, diagnostics/log export, settings
   backup, and CLI `meet backup` / `meet restore`.

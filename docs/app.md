@@ -63,8 +63,12 @@ was already running is attached to and not stopped.
 - LLM port, context, automatic start, health check.
 - ASR engine and language hint (Parakeet currently auto-detects; the hint is stored for a future
   engine).
-- Delete audio after transcription + diarization: removes `mic.wav`/`system.wav` once both audio
-  stages finish; transcript/summary/notes remain. Off by default and irreversible.
+- Privacy → New recording audio: delete after transcription and speaker labeling (default),
+  keep for 24 hours, or keep for playback. The policy is saved when recording starts.
+  Cancel → Discard audio removes both tracks immediately. Cancelling processing offers the
+  same choice. With no WAVs, timestamps are read-only and Process can retry a summary from text.
+- Privacy → Purge all audio files now: after confirmation, deletes stored tracks, including
+  legacy recordings and unprocessed meetings. It does not erase text or previous backups.
 - Delete-audio-after-export privacy option (off by default).
 - Notion: cloud-export toggle, parent page ID, integration token in Keychain, clipboard handoff.
 - Diagnostics: Doctor, onboarding, version/build, zipped log export, a redacted diagnostics

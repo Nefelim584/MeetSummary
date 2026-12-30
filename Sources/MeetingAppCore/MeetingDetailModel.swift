@@ -16,6 +16,7 @@ public enum MeetingDetailTab: String, CaseIterable, Identifiable, Sendable {
 public final class MeetingDetailModel {
     public var meeting: LibraryMeeting?
     public var metadata: MeetingMetadata?
+    public private(set) var availableAudioTracks: Set<TrackKind> = []
     public var transcript: Transcript?
     public var registry: SpeakerRegistry?
     public var summary: MeetingSummary?
@@ -65,7 +66,7 @@ public final class MeetingDetailModel {
                 let transcript = try? TranscriptStore.load(from: directory)
                 let registry = SpeakerStore.loadIfPresent(from: directory)
                 let summary = SummaryStore.loadIfPresent(from: directory)
-                return (metadata, transcript, registry, summary)
+                return (metadata, transcript, registry, summary, metadata.availableAudioTracks)
             }.value
 
             guard loadGeneration == activeGeneration else { return }
@@ -74,6 +75,7 @@ public final class MeetingDetailModel {
             self.transcript = loaded.1
             self.registry = loaded.2
             self.summary = loaded.3
+            self.availableAudioTracks = loaded.4
         } catch {
             guard loadGeneration == activeGeneration else { return }
             errorMessage = "Could not load this meeting: \(error.localizedDescription)"

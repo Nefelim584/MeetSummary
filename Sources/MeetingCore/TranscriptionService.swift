@@ -23,20 +23,17 @@ public struct TranscriptionDependencies: Sendable {
     public var makeEngine: @Sendable () async throws -> any ASREngine
     public var makeSegmenter: @Sendable () async throws -> any SpeechSegmenting
     public var convertAudio: @Sendable (URL) throws -> [Float]
-    public var cacheDirectory: URL
     public var modelDirectory: URL
 
     public init(
         makeEngine: @escaping @Sendable () async throws -> any ASREngine,
         makeSegmenter: @escaping @Sendable () async throws -> any SpeechSegmenting,
         convertAudio: @escaping @Sendable (URL) throws -> [Float],
-        cacheDirectory: URL,
         modelDirectory: URL
     ) {
         self.makeEngine = makeEngine
         self.makeSegmenter = makeSegmenter
         self.convertAudio = convertAudio
-        self.cacheDirectory = cacheDirectory
         self.modelDirectory = modelDirectory
     }
 
@@ -69,10 +66,6 @@ public struct TranscriptionDependencies: Sendable {
             convertAudio: { url in
                 try AudioConverter().resampleAudioFile(url)
             },
-            cacheDirectory: paths.appSupport.appendingPathComponent(
-                "TranscriptionCache",
-                isDirectory: true
-            ),
             modelDirectory: modelDirectory
         )
     }
@@ -164,45 +157,34 @@ public actor TranscriptionService {
                     }
 
                     audioDuration += track.durationSeconds
-                    progress("\(kind.displayName): hashing audio")
-                    let audioHash: String
-                    if kind == .system, let existingHash = cachedSystemHash {
-                        audioHash = existingHash
-                    } else {
-                        audioHash = try FileHasher.sha256Hex(of: audioURL)
-                        if kind == .system {
-                            cachedSystemHash = audioHash
-                        }
-                    }
-
                     var referenceContext: EchoReferenceContext?
-                    if kind == .mic, let systemTrack = meeting.track(.system) {
-                        let systemURL = meetingDirectory.appendingPathComponent(systemTrack.fileName)
-                        if FileManager.default.fileExists(atPath: systemURL.path) {
-                            let sysHash: String
-                            if let existingHash = cachedSystemHash {
-                                sysHash = existingHash
-                            } else {
-                                sysHash = try FileHasher.sha256Hex(of: systemURL)
-                                cachedSystemHash = sysHash
-                            }
-                            referenceContext = EchoReferenceContext(
-                                track: systemTrack,
-                                url: systemURL,
-                                audioHash: sysHash
-                            )
+                    if kind == .mic, let system = meeting.track(.system) {
+                        let url = meetingDirectory.appendingPathComponent(system.fileName)
+                        if FileManager.default.fileExists(atPath: url.path) {
+                            referenceContext = EchoReferenceContext(track: system, url: url)
                         }
                     }
 
-                    let key = cacheKey(
-                        audioHash: audioHash,
-                        kind: kind,
-                        track: track,
-                        referenceHash: referenceContext?.audioHash,
-                        referenceOffset: referenceContext?.track.startOffsetSeconds
-                    )
+                    var key: String?
+                    if meeting.audioRetention != .ephemeral {
+                        progress("\(kind.displayName): hashing audio")
+                        if let referenceContext {
+                            cachedSystemHash = try FileHasher.sha256Hex(of: referenceContext.url)
+                        }
+                        let hash = try (kind == .system ? cachedSystemHash : nil)
+                            ?? FileHasher.sha256Hex(of: audioURL)
+                        key = cacheKey(
+                            audioHash: hash, kind: kind, track: track,
+                            referenceHash: referenceContext == nil ? nil : cachedSystemHash,
+                            referenceOffset: referenceContext?.track.startOffsetSeconds
+                        )
+                    }
 
-                    if !force, let cached = loadCachedTrack(key: key, kind: kind) {
+                    if !force, let key, let existing, existing.meetingID == meeting.id,
+                       existing.speakerStats == nil,
+                       wallStart.timeIntervalSince(existing.generatedAt) < 24 * 3600,
+                       var cached = existing.track(kind), cached.asrCacheKey == key {
+                        cached.cached = true
                         cacheHits += 1
                         progress("\(kind.displayName): cache hit")
                         resultTracks.append(cached)
@@ -349,7 +331,7 @@ public actor TranscriptionService {
         referenceSamples: [Float]?,
         referenceOffsetSeconds: TimeInterval?,
         retainProcessedSamples: Bool,
-        cacheKey: String,
+        cacheKey: String?,
         engine: any ASREngine,
         segmenter: any SpeechSegmenting,
         progress: @escaping @Sendable (String) -> Void
@@ -548,7 +530,7 @@ public actor TranscriptionService {
             languageSource: "NaturalLanguage",
             chunkCount: chunkCount
         )
-        let transcript = TrackTranscript(
+        var transcript = TrackTranscript(
             kind: kind,
             startOffsetSeconds: track.startOffsetSeconds,
             durationSeconds: duration,
@@ -558,7 +540,7 @@ public actor TranscriptionService {
             cached: false,
             metadata: metadata
         )
-        writeCache(transcript, key: cacheKey)
+        transcript.asrCacheKey = cacheKey
         return TrackTranscription(
             transcript: transcript,
             processingSeconds: processingSeconds,
@@ -591,42 +573,14 @@ public actor TranscriptionService {
         return Hashing.sha256Hex("\(audioHash)|\(config)")
     }
 
-    private func cacheURL(for key: String) -> URL {
-        dependencies.cacheDirectory.appendingPathComponent("\(key).json")
-    }
-
-    private func loadCachedTrack(key: String, kind: TrackKind) -> TrackTranscript? {
-        guard let data = try? Data(contentsOf: cacheURL(for: key)) else {
-            return nil
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard
-            var track = try? decoder.decode(TrackTranscript.self, from: data),
-            track.kind == kind
-        else {
-            return nil
-        }
-        track.cached = true
-        return track
-    }
-
-    private func writeCache(_ track: TrackTranscript, key: String) {
-        let fileManager = FileManager.default
+    /// v1 entries were shared by content hash, with no reliable meeting ownership.
+    /// Retire the entire obsolete cache rather than risk leaving an orphaned transcript.
+    public static func removeLegacyCache(appSupport: URL) throws {
+        let directory = appSupport.appendingPathComponent("TranscriptionCache", isDirectory: true)
         do {
-            try fileManager.createDirectory(
-                at: dependencies.cacheDirectory,
-                withIntermediateDirectories: true
-            )
-            var stored = track
-            stored.cached = false
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(stored)
-            try data.write(to: cacheURL(for: key), options: .atomic)
-        } catch {
-            Log.warn(.asr, "could not write transcript cache: \(error.localizedDescription)")
+            try FileManager.default.removeItem(at: directory)
+        } catch CocoaError.fileNoSuchFile {
+            return
         }
     }
 
@@ -647,5 +601,4 @@ private struct TrackTranscription {
 private struct EchoReferenceContext {
     let track: AudioTrackMetadata
     let url: URL
-    let audioHash: String
 }

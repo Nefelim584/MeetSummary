@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RecordingView: View {
     @State private var model = AppModel.shared.recording
+    @State private var confirmDiscard = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
 
@@ -116,9 +117,13 @@ struct RecordingView: View {
                 .background(.regularMaterial, in: Capsule())
 
             if model.isRecording {
-                Label("Recording", systemImage: "record.circle")
-                    .foregroundStyle(AppTheme.coral)
-                    .symbolEffect(.pulse)
+                Button("Cancel…", role: .destructive) { confirmDiscard = true }
+                    .disabled(model.isBusy)
+                    .confirmationDialog("Discard this recording?", isPresented: $confirmDiscard) {
+                        Button("Discard audio", role: .destructive) { model.cancel() }
+                    } message: {
+                        Text("Both audio tracks will be permanently deleted.")
+                    }
             }
         }
 

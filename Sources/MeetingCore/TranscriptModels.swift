@@ -132,6 +132,8 @@ public struct TrackTranscript: Codable, Sendable, Equatable {
     public var warnings: [TranscriptWarning]
     public var cached: Bool
     public var metadata: ASRMetadata
+    // Reuse the meeting's own raw ASR result, never a second copy of its text.
+    var asrCacheKey: String?
 
     public init(
         kind: TrackKind,

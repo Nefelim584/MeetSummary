@@ -16,14 +16,36 @@ enum TrackSelection: String, CaseIterable, ExpressibleByArgument {
     }
 }
 
+struct AudioRetentionArguments: ParsableArguments {
+    @Flag(help: "Keep audio for playback or later processing.")
+    var keepAudio = false
+
+    @Option(name: .customLong("audio-ttl-hours"), help: "Expire audio this many hours after capture.")
+    var hours: Int?
+
+    func validate() throws {
+        if let hours, hours < 1 || keepAudio {
+            throw ValidationError("Use a positive --audio-ttl-hours or --keep-audio, not both.")
+        }
+    }
+
+    var policy: AudioRetentionPolicy? {
+        if let hours { return .ttl(hours: hours) }
+        return keepAudio ? .keep : nil
+    }
+}
+
 struct TranscribeCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "transcribe",
-        abstract: "Transcribe a meeting with the local Parakeet model."
+        abstract: "Transcribe locally. By default a full run removes audio after the requested stages.",
+        discussion: "Use --diarize now, or --keep-audio to run a separate diarization later."
     )
 
     @Argument(help: "Meeting ID or unique prefix.")
     var meetingID: String
+
+    @OptionGroup var retention: AudioRetentionArguments
 
     @Option(name: .long, help: "Track to transcribe: mic, system, or all.")
     var track: TrackSelection = .all
@@ -57,10 +79,9 @@ struct TranscribeCommand: AsyncParsableCommand {
             if oneToOne && diarizeMic {
                 throw DiarizationServiceError.conflictingOptions
             }
-            let meeting = try MeetingMetadataStore.find(
-                prefix: meetingID,
-                in: config.paths.recordings
-            )
+            let found = try MeetingMetadataStore.find(prefix: meetingID, in: config.paths.recordings)
+            let lease = try MeetingAudioLease(directory: found.resolvedDirectory())
+            let meeting = try lease.loadForProcessing(override: retention.policy)
             Log.info(.asr, "transcribing meeting \(meeting.id.uuidString), track \(track.rawValue)")
 
             let progress: @Sendable (String) -> Void = { message in
@@ -100,8 +121,9 @@ struct TranscribeCommand: AsyncParsableCommand {
                 transcript = diarization?.transcript ?? transcript
             }
 
+            let updated = track == .all ? try lease.finishProcessing(meeting).meeting : meeting
             do {
-                try refreshLibraryAndNotes(meeting: meeting, paths: config.paths)
+                try refreshLibraryAndNotes(meeting: updated, paths: config.paths)
             } catch {
                 CLIOutput.printError("warning: could not refresh library notes: \(error.localizedDescription)")
             }

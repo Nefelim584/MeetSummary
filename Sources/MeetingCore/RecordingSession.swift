@@ -71,6 +71,7 @@ public final class RecordingSession: @unchecked Sendable {
     private var _state: RecordingState = .idle
     private var meeting: MeetingMetadata?
     private var directory: URL?
+    private var audioLease: MeetingAudioLease?
     private var micCapture: (any AudioCapturing)?
     private var systemCapture: (any AudioCapturing)?
     private var powerAssertion = PowerAssertion()
@@ -145,6 +146,7 @@ public final class RecordingSession: @unchecked Sendable {
 
     public func start(
         title: String,
+        audioRetention: AudioRetentionPolicy = .ephemeral,
         liveAudio: LiveAudioHandler? = nil
     ) async throws -> MeetingMetadata {
         guard beginPreparing() else {
@@ -181,8 +183,9 @@ public final class RecordingSession: @unchecked Sendable {
             )
             try fileManager.createDirectory(at: meetingDirectory, withIntermediateDirectories: true)
 
+            let lease = try MeetingAudioLease(directory: meetingDirectory)
             let now = Date()
-            let initial = MeetingMetadata(
+            var initial = MeetingMetadata(
                 id: id,
                 title: finalTitle,
                 createdAt: now,
@@ -193,8 +196,10 @@ public final class RecordingSession: @unchecked Sendable {
                 directory: meetingDirectory.path,
                 tracks: []
             )
+            initial.audioRetention = audioRetention.validated
             try MeetingMetadataStore.write(initial, to: meetingDirectory)
             withStateLock {
+                self.audioLease = lease
                 self.meeting = initial
                 self.directory = meetingDirectory
             }
@@ -269,13 +274,9 @@ public final class RecordingSession: @unchecked Sendable {
         try finishRecording(status: .finished, warning: nil)
     }
 
-    public func cancel() {
+    public func cancel() throws {
         guard state == .recording else { return }
-        do {
-            _ = try finishRecording(status: .cancelled, warning: nil)
-        } catch {
-            Log.error(.capture, "cancel failed: \(error.localizedDescription)")
-        }
+        _ = try finishRecording(status: .cancelled, warning: nil)
     }
 
     public func stopForTermination() {
@@ -339,9 +340,15 @@ public final class RecordingSession: @unchecked Sendable {
         updated.error = finishError?.localizedDescription ?? warning
 
         do {
-            try MeetingMetadataStore.write(updated, to: meetingDirectory)
+            if status == .cancelled {
+                updated.status = .cancelled
+                updated = try MeetingAudioDeletion.deleteLocked(meeting: updated).meeting
+            } else {
+                try MeetingMetadataStore.write(updated, to: meetingDirectory)
+            }
         } catch {
             lock.lock()
+            self.audioLease = nil
             self.micCapture = nil
             self.systemCapture = nil
             self.directory = nil
@@ -352,6 +359,7 @@ public final class RecordingSession: @unchecked Sendable {
 
         lock.lock()
         self.meeting = updated
+        self.audioLease = nil
         self.micCapture = nil
         self.systemCapture = nil
         self.directory = nil
@@ -386,6 +394,7 @@ public final class RecordingSession: @unchecked Sendable {
 
         lock.lock()
         self.meeting = nil
+        self.audioLease = nil
         self.micCapture = nil
         self.systemCapture = nil
         self.directory = nil

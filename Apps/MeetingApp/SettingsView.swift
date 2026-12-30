@@ -114,13 +114,18 @@ struct SettingsView: View {
                 }
 
                 Section("Privacy") {
-                    Toggle(
-                        "Delete audio after transcription and diarization",
-                        isOn: $settings.deleteAudioAfterTranscription
-                    )
+                    Picker("New recording audio", selection: $settings.audioRetention) {
+                        Text("Delete after processing").tag(AudioRetentionPolicy.ephemeral)
+                        Text("Keep for 24 hours").tag(AudioRetentionPolicy.ttl(hours: 24))
+                        if case .ttl(let hours) = settings.audioRetention, hours != 24 {
+                            Text("Keep for \(hours) hours").tag(settings.audioRetention)
+                        }
+                        Text("Keep for playback").tag(AudioRetentionPolicy.keep)
+                    }
                     Text(
-                        "Removes mic.wav and system.wav once both audio stages finish. "
-                            + "The transcript, summary, and notes remain. This cannot be undone."
+                        "Audio is temporarily written to disk. By default it is deleted after "
+                            + "transcription and speaker labeling. Unfinished recordings expire after "
+                            + "24 hours. Cleanup runs on launch and hourly while open."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -128,6 +133,14 @@ struct SettingsView: View {
                     Text("Off by default. The transcript, summary, and notes remain available.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Button("Purge all audio files now…", role: .destructive) {
+                        app.purgeAllAudio()
+                    }
+                    .disabled(app.isPurgingAudio || app.queue.isRunning || app.isExporting
+                        || app.recording.isRecording || app.recording.isBusy)
+                    if let status = app.purgeStatus {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
                     Button("Delete all meeting data…", role: .destructive) {
                         app.deleteAllMeetingData()
                     }

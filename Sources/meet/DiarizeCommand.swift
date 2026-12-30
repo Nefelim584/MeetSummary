@@ -8,6 +8,8 @@ struct DiarizeCommand: AsyncParsableCommand {
         abstract: "Assign speaker labels to an existing transcript."
     )
 
+    @OptionGroup var retention: AudioRetentionArguments
+
     @Argument(help: "Meeting ID or unique prefix.")
     var meetingID: String
 
@@ -25,11 +27,10 @@ struct DiarizeCommand: AsyncParsableCommand {
         Logging.bootstrap(paths: config.paths)
 
         do {
-            let meeting = try MeetingMetadataStore.find(
-                prefix: meetingID,
-                in: config.paths.recordings
-            )
-            let directory = URL(fileURLWithPath: meeting.directory, isDirectory: true)
+            let found = try MeetingMetadataStore.find(prefix: meetingID, in: config.paths.recordings)
+            let directory = found.resolvedDirectory()
+            let lease = try MeetingAudioLease(directory: directory)
+            let meeting = try lease.loadForProcessing(override: retention.policy)
             let transcript = try TranscriptStore.load(from: directory)
             let options = DiarizationOptions(
                 diarizeMic: diarizeMic,
@@ -44,8 +45,10 @@ struct DiarizeCommand: AsyncParsableCommand {
                 options: options,
                 progress: progress
             )
+            let complete = meeting.tracks.allSatisfy { transcript.track($0.kind) != nil }
+            let updated = complete ? try lease.finishProcessing(meeting).meeting : meeting
             do {
-                try refreshLibraryAndNotes(meeting: meeting, paths: config.paths)
+                try refreshLibraryAndNotes(meeting: updated, paths: config.paths)
             } catch {
                 CLIOutput.printError("warning: could not refresh library notes: \(error.localizedDescription)")
             }

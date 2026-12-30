@@ -84,14 +84,88 @@ struct MeetCLITests {
         let exportedMeeting = try parseJSONObject(afterExport.stdout)
         #expect(exportedMeeting["processing_status"] as? String == "exported")
 
-        // 7. meet delete <prefix> --yes
+        // 7. meet delete <prefix> --yes must also remove pre-upgrade transcript copies.
+        let cache = fixture.paths.appSupport.appendingPathComponent("TranscriptionCache")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let entry = cache.appendingPathComponent(String(repeating: "a", count: 64) + ".json")
+        try Data(#"{"text":"private transcript"}"#.utf8).write(to: entry)
+        let refused = await fixture.run(["delete", prefix])
+        #expect(!refused.succeeded)
+        #expect(FileManager.default.fileExists(atPath: entry.path))
         let deleteResult = await fixture.run(["delete", prefix, "--yes"])
         #expect(deleteResult.succeeded, "stderr: \(deleteResult.stderr)")
+        #expect(!FileManager.default.fileExists(atPath: entry.path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.meeting.directory))
+        #expect(FileManager.default.fileExists(atPath: exportPath))
 
         let emptyList = await fixture.run(["list", "--json"])
         #expect(emptyList.succeeded, "stderr: \(emptyList.stderr)")
         let remaining = try parseJSONArray(emptyList.stdout)
         #expect(remaining.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func backupIncludesRawAudioOnlyWithOptIn(_ includeAudio: Bool) async throws {
+        let fixture = try CLIFixture()
+        defer { fixture.cleanup() }
+        let directory = fixture.meeting.resolvedDirectory()
+        try Data("other audio".utf8).write(to: directory.appendingPathComponent("extra.WaV"))
+        let archive = fixture.root.appendingPathComponent("test.tar.gz")
+        var arguments = ["backup", "--output", archive.path]
+        if includeAudio { arguments.append("--include-audio") }
+        let result = await fixture.run(arguments)
+        try #require(result.succeeded, "stderr: \(result.stderr)")
+        let listing = await ProcessRunner().run(
+            executable: URL(fileURLWithPath: "/usr/bin/tar"),
+            arguments: ["-tzf", archive.path], timeout: 10
+        )
+        try #require(listing.succeeded, "stderr: \(listing.stderr)")
+        let names = listing.stdout.split(separator: "\n")
+        #expect(names.contains { $0.hasSuffix("/transcript.json") })
+        if includeAudio {
+            for file in ["mic.wav", "system.wav", "extra.WaV"] {
+                #expect(names.contains { $0.hasSuffix("/" + file) })
+            }
+        } else {
+            #expect(!names.contains { $0.lowercased().hasSuffix(".wav") })
+        }
+        #expect(fixture.meeting.availableAudioTracks == [.mic, .system])
+    }
+
+    @Test func retainedAudioRequiresConfirmedFullPurge() async throws {
+        let fixture = try CLIFixture()
+        defer { fixture.cleanup() }
+        let meeting = fixture.meeting
+        let kept = await fixture.run(["diarize", meeting.id.uuidString, "--one-to-one", "--keep-audio"])
+        try #require(kept.succeeded, "stderr: \(kept.stderr)")
+        let directory = meeting.resolvedDirectory()
+        let saved = try MeetingMetadataStore.load(from: directory)
+        #expect(saved.audioRetention == .keep)
+        let extra = directory.appendingPathComponent("unlisted.WAV")
+        try Data("extra".utf8).write(to: extra)
+        let refused = await fixture.run(["purge-audio", "--all"])
+        #expect(!refused.succeeded)
+        let expiredOnly = await fixture.run(["purge-audio", "--yes"])
+        #expect(expiredOnly.succeeded)
+        #expect(meeting.availableAudioTracks == [.mic, .system])
+        let purged = await fixture.run(["purge-audio", "--all", "--yes"])
+        #expect(purged.succeeded, "stderr: \(purged.stderr)")
+        #expect(meeting.availableAudioTracks.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: extra.path))
+        #expect(try MeetingMetadataStore.load(from: directory).audioDeletedAt != nil)
+        #expect(try TranscriptStore.load(from: directory).meetingID == meeting.id)
+    }
+
+    @Test func standaloneDiarizationDeletesDefaultAudioButKeepsText() async throws {
+        let fixture = try CLIFixture()
+        defer { fixture.cleanup() }
+        let meeting = fixture.meeting
+        let result = await fixture.run(["diarize", meeting.id.uuidString, "--one-to-one"])
+        try #require(result.succeeded, "stderr: \(result.stderr)")
+        #expect(meeting.availableAudioTracks.isEmpty)
+        let text = await fixture.run(["transcript", meeting.id.uuidString, "--format", "txt"])
+        #expect(text.succeeded)
+        #expect(text.stdout.contains("We should ship v1.0 on Friday."))
     }
 
     @Test func backupAndRestoreAcrossRelocatedAppSupport() async throws {

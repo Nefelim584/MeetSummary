@@ -70,6 +70,17 @@ public struct MeetingMetadata: Codable, Sendable, Equatable, Identifiable {
     public var tracks: [AudioTrackMetadata]
     public var error: String?
     public var audioDeletedAt: Date?
+    /// Absent on legacy recordings, which must not be silently swept on upgrade.
+    public var audioRetention: AudioRetentionPolicy?
+
+    public var availableAudioTracks: Set<TrackKind> {
+        guard !audioDeleted else { return [] }
+        let directory = resolvedDirectory()
+        return Set(tracks.compactMap { track in
+            let url = directory.appendingPathComponent(track.fileName)
+            return FileManager.default.fileExists(atPath: url.path) ? track.kind : nil
+        })
+    }
 
     public init(
         schemaVersion: Int = MeetingMetadata.currentSchemaVersion,

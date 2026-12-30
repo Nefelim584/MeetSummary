@@ -53,9 +53,11 @@ public final class ProcessingQueue {
         errorMessage = nil
     }
 
-    public func cancel() {
+    @discardableResult
+    public func cancel() -> Task<Void, Never>? {
         generation &+= 1
-        task?.cancel()
+        let cancelled = task
+        cancelled?.cancel()
         task = nil
         pending.removeAll()
         pendingCount = 0
@@ -65,6 +67,7 @@ public final class ProcessingQueue {
         progress = 0
         isRunning = false
         currentMeetingID = nil
+        return cancelled
     }
 
     private func startNextIfNeeded() {

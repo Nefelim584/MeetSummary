@@ -175,12 +175,14 @@ struct MeetingAppCoreTests {
             modelPath: URL(fileURLWithPath: "/tmp/model.gguf")
         )
 
+        defaults.set(false, forKey: "settings.deleteAudioAfterTranscription")
         let settings = AppSettings(
             defaults: defaults,
             baseLLM: baseLLM,
             defaultVaultPath: "/tmp/default-vault"
         )
         #expect(settings.vaultPath == "/tmp/default-vault")
+        #expect(settings.audioRetention == .ephemeral)
         #expect(settings.llmPort == 8_090)
         #expect(settings.llmContext == 16_384)
         #expect(settings.autoStartLLM)
@@ -191,7 +193,7 @@ struct MeetingAppCoreTests {
         settings.llmContext = 8_192
         settings.autoStartLLM = false
         settings.deleteAudioAfterExport = true
-        settings.deleteAudioAfterTranscription = true
+        settings.audioRetention = .ttl(hours: 24)
         settings.notionParentPageID = "page-123"
         settings.notionCloudExportEnabled = true
         settings.liveCaptionsEnabled = true
@@ -208,7 +210,7 @@ struct MeetingAppCoreTests {
         #expect(reloaded.llmContext == 8_192)
         #expect(!reloaded.autoStartLLM)
         #expect(reloaded.deleteAudioAfterExport)
-        #expect(reloaded.deleteAudioAfterTranscription)
+        #expect(reloaded.audioRetention == .ttl(hours: 24))
         #expect(reloaded.notionParentPageID == "page-123")
         #expect(reloaded.notionCloudExportEnabled)
         #expect(reloaded.liveCaptionsEnabled)
@@ -221,7 +223,7 @@ struct MeetingAppCoreTests {
             llmContext: 512,
             autoStartLLM: true,
             deleteAudioAfterExport: false,
-            deleteAudioAfterTranscription: false,
+            audioRetention: .keep,
             asrEngine: "",
             languageHint: "",
             liveCaptionsEnabled: false,
@@ -308,6 +310,12 @@ struct MeetingAppCoreTests {
             AudioPlaybackModel.resolveTrack(meeting: meeting, preferredTrack: .mic)
         )
         #expect(fallbackChoice.kind == .system)
+
+        // Deleted metadata wins even if a stale WAV is still present on disk.
+        var deleted = meeting
+        deleted.audioDeletedAt = Date()
+        #expect(deleted.availableAudioTracks.isEmpty)
+        #expect(AudioPlaybackModel.resolveTrack(meeting: deleted, preferredTrack: .system) == nil)
 
         // Stop resets playing state cleanly.
         playback.stop()

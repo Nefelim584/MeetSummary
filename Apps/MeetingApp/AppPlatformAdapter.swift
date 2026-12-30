@@ -21,6 +21,23 @@ enum AppPlatformAdapter {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    enum ProcessingCancellation { case stop, discard, resume }
+
+    static func confirmProcessingCancellation() -> ProcessingCancellation {
+        let alert = NSAlert()
+        alert.messageText = "Cancel processing?"
+        alert.informativeText = "Stopping leaves any remaining audio under its retention policy. "
+            + "Discarding also deletes it now and prevents retrying transcription."
+        alert.addButton(withTitle: "Stop processing")
+        alert.addButton(withTitle: "Continue processing")
+        alert.addButton(withTitle: "Stop and discard audio").hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .stop
+        case .alertThirdButtonReturn: return .discard
+        default: return .resume
+        }
+    }
+
     static func chooseZipDestination(title: String, defaultName: String) -> URL? {
         let panel = NSSavePanel()
         panel.title = title

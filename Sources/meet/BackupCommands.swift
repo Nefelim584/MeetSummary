@@ -5,11 +5,14 @@ import MeetingCore
 struct BackupCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "backup",
-        abstract: "Back up meeting recordings and the library database."
+        abstract: "Back up meetings and the library database without WAV audio by default."
     )
 
     @Option(name: .long, help: "Destination .tar.gz path. Defaults to ~/Desktop.")
     var output: String?
+
+    @Flag(help: "Include all remaining WAV files, including unprocessed recordings.")
+    var includeAudio = false
 
     func run() throws {
         let config = AppConfig.live()
@@ -33,13 +36,15 @@ struct BackupCommand: ParsableCommand {
         do {
             let result = try MeetingBackupService.createBackup(
                 paths: config.paths,
-                destination: destination
+                destination: destination,
+                includeAudio: includeAudio
             )
             print("Backup written to \(result.archiveURL.path)")
             if let size = result.byteCount {
                 print("Size: \(Format.bytes(size))")
             }
             print("Recordings: \(result.includedRecordings ? "yes" : "no")")
+            print("WAV audio: \(includeAudio ? "included if present" : "excluded")")
             print("Database: \(result.includedDatabase ? "yes" : "no")")
         } catch {
             CLIOutput.printError(error.localizedDescription)
