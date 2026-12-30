@@ -32,7 +32,7 @@ struct BackupCommand: ParsableCommand {
 
         do {
             let result = try MeetingBackupService.createBackup(
-                appSupport: config.paths.appSupport,
+                paths: config.paths,
                 destination: destination
             )
             print("Backup written to \(result.archiveURL.path)")
@@ -75,7 +75,7 @@ struct RestoreCommand: ParsableCommand {
         do {
             let result = try MeetingBackupService.restoreBackup(
                 archive: archiveURL,
-                appSupport: config.paths.appSupport
+                paths: config.paths
             )
             print("Restored: recordings=\(result.restoredRecordings), "
                 + "database=\(result.restoredDatabase)")

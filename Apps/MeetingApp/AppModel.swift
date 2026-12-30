@@ -305,7 +305,7 @@ final class AppModel {
         }
     }
 
-    func exportDiagnostics() {
+    func exportDiagnostics() async {
         let panel = NSSavePanel()
         panel.title = "Export MeetSummary diagnostics"
         panel.nameFieldStringValue = "MeetSummary-Diagnostics-"
@@ -314,106 +314,93 @@ final class AppModel {
         panel.allowedContentTypes = [.zip]
         guard panel.runModal() == .OK, let destination = panel.url else { return }
 
-        let fileManager = FileManager.default
-        let staging = fileManager.temporaryDirectory.appendingPathComponent(
-            "MeetSummaryDiagnostics-\(UUID().uuidString)",
-            isDirectory: true
-        )
-        do {
-            try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
-            let system = SystemInfo.current()
-            let health = ModelHealth.check(
-                paths: config.paths,
-                llmModelPath: settings.llmConfig(base: config.llm).modelPath
-            )
-            let report = DiagnosticsReport(
-                macOSVersion: system.osVersion.description,
-                architecture: system.architecture,
-                physicalMemoryBytes: system.physicalMemoryBytes,
-                freeDiskBytes: system.freeDiskBytes,
-                meetingCount: meetings.count,
-                modelPresence: .init(
-                    parakeet: health.parakeet,
-                    diarization: health.diarization,
-                    vad: health.vad
-                ),
-                settings: settings.snapshot,
-                paths: .init(
-                    appSupport: config.paths.appSupport.path,
-                    recordings: config.paths.recordings.path,
-                    models: config.paths.models.path,
-                    logs: config.paths.logs.path,
-                    vault: settings.vaultURL.path
-                )
-            )
-            try report.encoded().write(
-                to: staging.appendingPathComponent("diagnostics.json"),
-                options: .atomic
-            )
-            if fileManager.fileExists(atPath: config.paths.logs.path) {
-                try? fileManager.copyItem(
-                    at: config.paths.logs,
-                    to: staging.appendingPathComponent("Logs", isDirectory: true)
-                )
-            }
+        let paths = config.paths
+        let llmModelPath = settings.llmConfig(base: config.llm).modelPath
+        let meetingCount = meetings.count
+        let settingsSnapshot = settings.snapshot
+        let vaultPath = settings.vaultURL.path
 
-            let crashDirectory = fileManager.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true)
-            if let files = try? fileManager.contentsOfDirectory(
-                at: crashDirectory,
-                includingPropertiesForKeys: nil
-            ) {
-                let matching = files.filter {
-                    $0.lastPathComponent.lowercased().hasPrefix("meetsummary")
-                }
-                if !matching.isEmpty {
-                    let destination = staging.appendingPathComponent(
-                        "CrashReports",
-                        isDirectory: true
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                let fileManager = FileManager.default
+                let staging = fileManager.temporaryDirectory.appendingPathComponent(
+                    "MeetSummaryDiagnostics-\(UUID().uuidString)",
+                    isDirectory: true
+                )
+                defer { try? fileManager.removeItem(at: staging) }
+
+                try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
+                let system = SystemInfo.current()
+                let health = ModelHealth.check(paths: paths, llmModelPath: llmModelPath)
+                let report = DiagnosticsReport(
+                    macOSVersion: system.osVersion.description,
+                    architecture: system.architecture,
+                    physicalMemoryBytes: system.physicalMemoryBytes,
+                    freeDiskBytes: system.freeDiskBytes,
+                    meetingCount: meetingCount,
+                    modelPresence: .init(
+                        parakeet: health.parakeet,
+                        diarization: health.diarization,
+                        vad: health.vad
+                    ),
+                    settings: settingsSnapshot,
+                    paths: .init(
+                        appSupport: paths.appSupport.path,
+                        recordings: paths.recordings.path,
+                        models: paths.models.path,
+                        logs: paths.logs.path,
+                        vault: vaultPath
                     )
-                    try? fileManager.createDirectory(
-                        at: destination,
-                        withIntermediateDirectories: true
-                    )
-                    for file in matching {
-                        try? fileManager.copyItem(
-                            at: file,
-                            to: destination.appendingPathComponent(file.lastPathComponent)
+                )
+                try report.encoded().write(
+                    to: staging.appendingPathComponent("diagnostics.json"),
+                    options: .atomic
+                )
+                _ = try? DiagnosticsReport.copyRedactedLogs(
+                    from: paths.logs,
+                    to: staging.appendingPathComponent("Logs", isDirectory: true),
+                    fileManager: fileManager
+                )
+
+                let crashDirectory = fileManager.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true)
+                if let files = try? fileManager.contentsOfDirectory(
+                    at: crashDirectory,
+                    includingPropertiesForKeys: nil
+                ) {
+                    let matching = files.filter {
+                        $0.lastPathComponent.lowercased().hasPrefix("meetsummary")
+                    }
+                    if !matching.isEmpty {
+                        let crashDest = staging.appendingPathComponent(
+                            "CrashReports",
+                            isDirectory: true
                         )
+                        try? fileManager.createDirectory(
+                            at: crashDest,
+                            withIntermediateDirectories: true
+                        )
+                        for file in matching {
+                            try? fileManager.copyItem(
+                                at: file,
+                                to: crashDest.appendingPathComponent(file.lastPathComponent)
+                            )
+                        }
                     }
                 }
-            }
 
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            process.arguments = [
-                "-c", "-k", "--sequesterRsrc", "--keepParent",
-                staging.path, destination.path,
-            ]
-            let stderr = Pipe()
-            process.standardError = stderr
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                let message = String(
-                    data: stderr.fileHandleForReading.readDataToEndOfFile(),
-                    encoding: .utf8
-                ) ?? "ditto failed"
-                errorMessage = "Could not export diagnostics: \(message)"
-                try? fileManager.removeItem(at: staging)
-                return
-            }
-            try? fileManager.removeItem(at: staging)
+                try await DiagnosticsReport.archiveDirectory(staging, to: destination)
+            }.value
+
             exportURL = destination
             NSWorkspace.shared.activateFileViewerSelecting([destination])
             Log.info(.app, "exported diagnostics")
         } catch {
-            try? fileManager.removeItem(at: staging)
             errorMessage = "Could not export diagnostics: \(error.localizedDescription)"
         }
     }
 
-    func exportLogs() {
+    func exportLogs() async {
         let panel = NSSavePanel()
         panel.title = "Export MeetSummary logs"
         panel.nameFieldStringValue = "MeetSummary-Logs-"
@@ -428,25 +415,27 @@ final class AppModel {
             return
         }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = [
-            "-c", "-k", "--sequesterRsrc", "--keepParent",
-            logs.path, destination.path,
-        ]
-        let stderr = Pipe()
-        process.standardError = stderr
         do {
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                let message = String(
-                    data: stderr.fileHandleForReading.readDataToEndOfFile(),
-                    encoding: .utf8
-                ) ?? "ditto failed"
-                errorMessage = "Could not export logs: \(message)"
-                return
-            }
+            try await Task.detached(priority: .userInitiated) {
+                let fileManager = FileManager.default
+                let staging = fileManager.temporaryDirectory.appendingPathComponent(
+                    "MeetSummaryLogs-\(UUID().uuidString)",
+                    isDirectory: true
+                )
+                defer { try? fileManager.removeItem(at: staging) }
+
+                let logsFolder = staging.appendingPathComponent("Logs", isDirectory: true)
+                let copied = try DiagnosticsReport.copyRedactedLogs(
+                    from: logs,
+                    to: logsFolder,
+                    fileManager: fileManager
+                )
+                guard copied > 0 else {
+                    throw DiagnosticsExportError.archiveFailed("No MeetSummary log files found.")
+                }
+                try await DiagnosticsReport.archiveDirectory(logsFolder, to: destination)
+            }.value
+
             exportURL = destination
             NSWorkspace.shared.activateFileViewerSelecting([destination])
             Log.info(.app, "exported logs")

@@ -149,10 +149,14 @@ public enum MeetingLibraryError: Error, LocalizedError, Sendable {
 
 public final class MeetingLibrary: @unchecked Sendable {
     public let databaseURL: URL
+    private let canonicalPath: String
     private let dbQueue: DatabaseQueue
+    private let stateLock = NSLock()
+    private var closed = false
 
     public init(databaseURL: URL) throws {
         self.databaseURL = databaseURL
+        self.canonicalPath = Self.canonicalDatabasePath(for: databaseURL)
         do {
             try FileManager.default.createDirectory(
                 at: databaseURL.deletingLastPathComponent(),
@@ -168,11 +172,46 @@ public final class MeetingLibrary: @unchecked Sendable {
             throw MeetingLibraryError.openFailed(error.localizedDescription)
         }
 
+        ActiveLibraryRegistry.shared.register(canonicalPath)
         do {
             try Self.migrator.migrate(dbQueue)
         } catch {
+            ActiveLibraryRegistry.shared.unregister(canonicalPath)
+            try? dbQueue.close()
             throw MeetingLibraryError.migrationFailed(error.localizedDescription)
         }
+    }
+
+    deinit {
+        let shouldUnregister = stateLock.withLock { () -> Bool in
+            guard !closed else { return false }
+            closed = true
+            return true
+        }
+        if shouldUnregister {
+            ActiveLibraryRegistry.shared.unregister(canonicalPath)
+        }
+    }
+
+    /// Explicitly closes the SQLite connection and releases the in-process active marker
+    /// so operations like `MeetingBackupService.restoreBackup` can replace the file safely.
+    public func close() throws {
+        let shouldClose = stateLock.withLock { () -> Bool in
+            guard !closed else { return false }
+            closed = true
+            return true
+        }
+        guard shouldClose else { return }
+        ActiveLibraryRegistry.shared.unregister(canonicalPath)
+        try dbQueue.close()
+    }
+
+    public static func hasActiveConnection(at databaseURL: URL) -> Bool {
+        ActiveLibraryRegistry.shared.isActive(canonicalDatabasePath(for: databaseURL))
+    }
+
+    private static func canonicalDatabasePath(for url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     public convenience init(paths: Paths) throws {
@@ -807,5 +846,33 @@ public final class MeetingLibrary: @unchecked Sendable {
 public extension Paths {
     var libraryDatabase: URL {
         appSupport.appendingPathComponent("library.sqlite", isDirectory: false)
+    }
+}
+
+private final class ActiveLibraryRegistry: @unchecked Sendable {
+    static let shared = ActiveLibraryRegistry()
+
+    private let lock = NSLock()
+    private var activeCounts: [String: Int] = [:]
+
+    func register(_ path: String) {
+        lock.withLock {
+            activeCounts[path, default: 0] += 1
+        }
+    }
+
+    func unregister(_ path: String) {
+        lock.withLock {
+            guard let current = activeCounts[path] else { return }
+            if current <= 1 {
+                activeCounts.removeValue(forKey: path)
+            } else {
+                activeCounts[path] = current - 1
+            }
+        }
+    }
+
+    func isActive(_ path: String) -> Bool {
+        lock.withLock { (activeCounts[path] ?? 0) > 0 }
     }
 }

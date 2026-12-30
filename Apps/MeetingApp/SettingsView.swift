@@ -156,8 +156,12 @@ struct SettingsView: View {
                         Button("Import settings…") { importSettings() }
                     }
                     HStack {
-                        Button("Export diagnostics…") { app.exportDiagnostics() }
-                        Button("Export logs…") { app.exportLogs() }
+                        Button("Export diagnostics…") {
+                            Task { await app.exportDiagnostics() }
+                        }
+                        Button("Export logs…") {
+                            Task { await app.exportLogs() }
+                        }
                         Button("Open Logs") { app.openLogs() }
                     }
                     if !diagnosticsStatus.isEmpty {
